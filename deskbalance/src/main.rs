@@ -9,9 +9,11 @@
 //! - At that moment, and whenever `app.slice` waits on the disk (PSI trigger),
 //!   a program scope that has run for [`MIN_AGE`] and moves the most bytes is
 //!   moved into a scope of its own in `background.slice`, which the session's
-//!   io.latency target throttles. That scope may hold what the job allocates
-//!   plus [`CACHE_ROOM`] and no swap, so the page cache of a copy stays there
-//!   instead of pushing programs out of RAM. Only the busiest job moves: the
+//!   io.latency target throttles. Once a second this daemon drops the job's
+//!   page cache over [`CACHE_ROOM`], so a copy does not push programs out of
+//!   RAM. The scope has no memory limit: a job held under one sleeps there
+//!   with whatever locks it holds, a GPU driver's included, and everything
+//!   waiting on them sleeps too. Only the busiest job moves: the
 //!   processes sharing the process group of the one with the most disk bytes.
 //!   A copy or build started from a terminal is a job of its own, so the
 //!   terminal stays; a program's own I/O shares its group, and the whole
@@ -146,6 +148,45 @@ fn io_rates(before: &Snapshot, after: &Snapshot, secs: f64) -> HashMap<String, f
             Some((unit.clone(), bytes.saturating_sub(*old) as f64 / secs))
         })
         .collect()
+}
+
+/// Bytes of page cache over [`CACHE_ROOM`] in a cgroup's `memory.stat` that
+/// reclaim can drop now. Kernel memory and anonymous memory are not page
+/// cache; shmem is counted in `file` but only swap frees it; dirty pages and
+/// pages under writeback wait for the disk.
+fn cache_excess(memory_stat: &str) -> u64 {
+    let field = |name: &str| {
+        memory_stat
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(name)?
+                    .strip_prefix(' ')?
+                    .parse::<u64>()
+                    .ok()
+            })
+            .unwrap_or(0)
+    };
+    let cache = field("file").saturating_sub(field("shmem"));
+    let clean = cache.saturating_sub(field("file_dirty") + field("file_writeback"));
+    cache.saturating_sub(CACHE_ROOM).min(clean)
+}
+
+/// Drops a moved job's page cache over [`CACHE_ROOM`] through `memory.reclaim`.
+/// The kernel reclaims in this process, so the job never sleeps in reclaim,
+/// and with `swappiness=0` it takes file pages only. EAGAIN means it dropped
+/// less than asked, which the next look settles.
+fn reclaim_cache(cgroup: &Path) -> std::io::Result<()> {
+    let excess = cache_excess(&read(&cgroup.join("memory.stat")));
+    if excess == 0 {
+        return Ok(());
+    }
+    match fs::write(
+        cgroup.join("memory.reclaim"),
+        format!("{excess} swappiness=0"),
+    ) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+        result => result,
+    }
 }
 
 /// A scope of a program the user started, as systemd names it.
@@ -317,7 +358,7 @@ fn start_scope(
     scope: &str,
     slice: &str,
     origin: &str,
-    memory_high: Option<u64>,
+    memory_accounting: bool,
 ) -> Result<(), String> {
     let mut props: Vec<String> = vec!["PIDs".into(), "au".into(), procs.len().to_string()];
     props.extend(procs.iter().map(u32::to_string));
@@ -325,13 +366,10 @@ fn start_scope(
     props.extend(["Description".into(), "s".into(), origin.into()]);
     props.extend(["Delegate".into(), "b".into(), "true".into()]);
     let mut count = 4;
-    if let Some(high) = memory_high {
-        // The limit is for the job's page cache. Without swap, reclaim under
-        // it drops cache only; with swap, it also cycles the job's few
-        // anonymous pages out and back in.
-        props.extend(["MemoryHigh".into(), "t".into(), high.to_string()]);
-        props.extend(["MemorySwapMax".into(), "t".into(), "0".into()]);
-        count += 2;
+    if memory_accounting {
+        // memory.stat and memory.reclaim exist only with the memory controller.
+        props.extend(["MemoryAccounting".into(), "b".into(), "true".into()]);
+        count += 1;
     }
     let mut args = vec![scope.to_owned(), "fail".to_owned(), count.to_string()];
     args.extend(props);
@@ -351,7 +389,7 @@ fn move_job(
     to: &Path,
     scope: &str,
     origin: &str,
-    memory_high: Option<u64>,
+    memory_accounting: bool,
 ) -> Result<usize, String> {
     let slice = to.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let picked = || -> Vec<u32> {
@@ -361,14 +399,14 @@ fn move_job(
             .collect()
     };
     let mut procs = picked();
-    if start_scope(&procs, scope, slice, origin, memory_high).is_err() {
+    if start_scope(&procs, scope, slice, origin, memory_accounting).is_err() {
         // A process exited between reading cgroup.procs and the call (a cp
         // between two files): systemd refuses the whole list. Once more.
         procs = picked();
         if procs.is_empty() {
             return Err("its processes are gone".into());
         }
-        start_scope(&procs, scope, slice, origin, memory_high)?;
+        start_scope(&procs, scope, slice, origin, memory_accounting)?;
     }
     let cgroup = to.join(scope);
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -409,6 +447,9 @@ struct Moved {
     quiet_since: Option<Instant>,
     /// Whether its cgroup has existed: systemd may create it after answering.
     seen: bool,
+    /// False once a write to its `memory.reclaim` failed with more than
+    /// EAGAIN: on a kernel without `swappiness=` every later one fails too.
+    reclaims: bool,
 }
 
 impl Moved {
@@ -419,6 +460,7 @@ impl Moved {
             sampled: Instant::now(),
             quiet_since: None,
             seen: cgroup.is_dir(),
+            reclaims: true,
         }
     }
 }
@@ -489,6 +531,26 @@ impl Balancer {
             match unit_property(&scope, "Description") {
                 Some(origin) if movable(&origin) => {
                     println!("{scope}: taken over, from {origin}");
+                    // An older deskbalance limited its memory, and never
+                    // lifts the limit once killed.
+                    if read(&self.background.join(&scope).join("memory.high")).trim() != "max" {
+                        let max = u64::MAX.to_string();
+                        let props = [
+                            scope.as_str(),
+                            "true",
+                            "2",
+                            "MemoryHigh",
+                            "t",
+                            &max,
+                            "MemorySwapMax",
+                            "t",
+                            &max,
+                        ]
+                        .map(str::to_owned);
+                        if let Err(e) = manager_call("SetUnitProperties", "sba(sv)", &props) {
+                            println!("{scope}: its memory limit stays: {e}");
+                        }
+                    }
                     let moved = Moved::new(&origin, &self.background.join(&scope));
                     self.moved.insert(scope, moved);
                 }
@@ -510,17 +572,9 @@ impl Balancer {
             self.scopes_started
         );
         // Charges stay with the old cgroup; the new scope holds what the job
-        // allocates from now on, and check_moved keeps its limit at that
-        // plus the cache.
+        // allocates from now on, and check_moved trims its page cache.
         let pick = |pid| group(pid) == Some(pgid);
-        match move_job(
-            &path,
-            pick,
-            &self.background,
-            &scope,
-            unit,
-            Some(CACHE_ROOM),
-        ) {
+        match move_job(&path, pick, &self.background, &scope, unit, true) {
             Ok(count) => {
                 if count > 0 {
                     let left = ids(&path, "procs").len();
@@ -560,7 +614,7 @@ impl Balancer {
             attach(&back, &procs).map(|()| procs.len())
         } else {
             self.own.insert(back.clone());
-            move_job(&cgroup, |_| true, &self.app, &back, &unit, None)
+            move_job(&cgroup, |_| true, &self.app, &back, &unit, false)
         };
         // An empty source is a job that went back or exited meanwhile; the
         // scope systemd may still create for it stays known as this daemon's.
@@ -650,28 +704,18 @@ impl Balancer {
                 return !moved.seen && moved.sampled.elapsed() < Duration::from_secs(60);
             }
             moved.seen = true;
-            // What the job allocated: anonymous memory, and shmem, which holds
-            // its tmpfs files and shared mappings. Followed on every wakeup,
-            // about once a second: only memory that grows by more than
-            // CACHE_ROOM in that time meets the limit.
-            let allocated: Option<u64> = read(&cgroup.join("memory.stat"))
-                .lines()
-                .filter_map(|line| {
-                    line.strip_prefix("anon ")
-                        .or_else(|| line.strip_prefix("shmem "))
-                })
-                .map(|n| n.parse::<u64>().ok())
-                .sum();
-            if let Some(allocated) = allocated {
-                let high = (allocated + CACHE_ROOM).to_string();
-                if read(&cgroup.join("memory.high")).trim() != high {
-                    let _ = fs::write(cgroup.join("memory.high"), high);
-                }
-            }
             // Wakeups for starts or pressure come closer: a rate over a few
             // milliseconds of terminal output would read as busy.
             if moved.sampled.elapsed() < Duration::from_secs(1) {
                 return true;
+            }
+            // Once a second at most: what is asked for is what the job
+            // cached since, bounded by its disk rate.
+            if moved.reclaims
+                && let Err(e) = reclaim_cache(&cgroup)
+            {
+                println!("{scope}: its page cache is left alone: {e}");
+                moved.reclaims = false;
             }
             let (chars, blocked) = activity(&cgroup);
             let now = Instant::now();
@@ -989,6 +1033,39 @@ mod tests {
         let groups = HashMap::from([(10, 7), (11, 7), (12, 9)]);
         let delta = HashMap::from([(10, 2 << 20), (11, 2 << 20), (12, 3 << 20)]);
         assert_eq!(busiest_group(&delta, &groups), Some(7));
+    }
+
+    /// `memory.stat` of a build job deskbalance had moved, read on a
+    /// workstation: 6.3 GB of page cache, 1.7 GB of kernel memory.
+    const BUILD_MEMORY_STAT: &str = "anon 898883584\nfile 6613811200\n\
+        kernel 1744588800\nshmem 11423744\nfile_mapped 339628032\n\
+        file_dirty 266240\nfile_writeback 0\ninactive_file 4142690304\n\
+        active_file 2459738112\nslab_reclaimable 1457791776\n";
+
+    #[test]
+    fn excess_cache_skips_kernel_and_shmem() {
+        // file - shmem - CACHE_ROOM, by hand: 6613811200 - 11423744 - 268435456.
+        assert_eq!(cache_excess(BUILD_MEMORY_STAT), 6_333_952_000);
+        // Dirty pages wait for the disk: only the clean ones are asked for.
+        let dirty = BUILD_MEMORY_STAT.replace("file_dirty 266240", "file_dirty 6500000000");
+        assert_eq!(
+            cache_excess(&dirty),
+            6_613_811_200 - 11_423_744 - 6_500_000_000
+        );
+        let small = "anon 898883584\nfile 200000000\nshmem 0\nfile_dirty 0\n";
+        assert_eq!(cache_excess(small), 0);
+        assert_eq!(cache_excess(""), 0);
+    }
+
+    #[test]
+    fn reclaim_asks_for_file_pages_only() {
+        let cgroup = std::env::temp_dir().join(format!("deskbalance-test-{}", std::process::id()));
+        fs::create_dir_all(&cgroup).unwrap();
+        fs::write(cgroup.join("memory.stat"), BUILD_MEMORY_STAT).unwrap();
+        reclaim_cache(&cgroup).unwrap();
+        let written = fs::read_to_string(cgroup.join("memory.reclaim")).unwrap();
+        fs::remove_dir_all(&cgroup).unwrap();
+        assert_eq!(written, "6333952000 swappiness=0");
     }
 
     #[test]
