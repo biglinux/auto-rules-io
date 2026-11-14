@@ -120,7 +120,7 @@ The latency target throttles `background.slice`, but a copy started from your fi
 
 It blocks in inotify, a PSI trigger and a signalfd, so it does not wake up while nothing starts and nothing waits on the disk; while a job is moved, it looks at it, and trims its page cache, once a second. On SIGTERM it lifts the CPU caps and puts every moved job back, and an instance that replaces a killed one takes over what it left. On a kernel without unprivileged PSI triggers, jobs move only when a program starts.
 
-Measured on three laptops while a job in a program scope, started a minute earlier, copies a 3 GB file in a loop. The page cache is dropped before each start, and each program runs without a window and quits once ready; each laptop ran the programs it has installed. Times in seconds, lowest–highest of 3 starts on the NVMe laptops and 2 on the HDD one (with no load, one start where a single value is shown):
+Measured on three laptops while a job in a program scope, started a minute earlier, copies a 3 GB file in a loop (`cp --reflink=never`: on Btrfs a plain `cp` clones the file and loads nothing). The page cache is dropped before each start, and each program runs without a window and quits once ready; each laptop ran the programs it has installed. Times in seconds, lowest–highest of 3 starts on the NVMe laptops and 2 on the HDD one (with no load, one start where a single value is shown):
 
 The *Copy, deskbalance on* column was measured while deskbalance held a moved job's page cache down with a memory limit, before it trimmed that cache itself; it needs a rerun, and so does the LibreOffice note under the table. The other two columns do not depend on deskbalance.
 
