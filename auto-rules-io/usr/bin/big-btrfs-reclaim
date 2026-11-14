@@ -1,0 +1,138 @@
+#!/bin/bash
+#
+# Keeps unallocated space on every mounted, read-write Btrfs filesystem that is
+# not on a removable or USB disk, so a new metadata chunk always finds room.
+#
+#   big-btrfs-reclaim kernel    turn on the kernel's own reclaim of data block
+#                               groups (Linux 6.11 or later); once per boot
+#   big-btrfs-reclaim balance   balance data a little at a time, only where
+#                               unallocated space is low
+#
+# Low means below 10 GiB, or below a tenth of the filesystem when that is less.
+# 10 GiB is what the kernel's dynamic reclaim keeps unallocated (ten 1 GiB data
+# chunks, calc_unalloc_target in fs/btrfs/space-info.c), so where it runs the
+# balance finds nothing to do. Below 100 GiB the kernel's target grows to the
+# whole filesystem, which no balance can reach, hence the tenth.
+#
+# Metadata is never balanced: that can shrink the room metadata needs.
+
+readonly gib=1073741824
+
+# A partition answers for its disk; a device-mapper device for what it sits on.
+on_removable_disk() {
+    local dev=$1 slave
+    if [[ -e $dev/partition ]]; then
+        dev=${dev%/*}
+    fi
+    if [[ $dev == */usb[0-9]* || $(<"$dev/removable") == 1 ]]; then
+        return 0
+    fi
+    for slave in "$dev"/slaves/*; do
+        if [[ -e $slave ]] && on_removable_disk "$(realpath "$slave")"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Sets the caller's size and unallocated, in bytes.
+read_space() {
+    local usage
+    usage=$(btrfs filesystem usage -b "$1") || return 1
+    if [[ ! $usage =~ Device\ size:[[:space:]]+([0-9]+) ]]; then
+        printf '%s: no device size in btrfs filesystem usage\n' "$2" >&2
+        return 1
+    fi
+    size=${BASH_REMATCH[1]}
+    if [[ ! $usage =~ Device\ unallocated:[[:space:]]+([0-9]+) ]]; then
+        printf '%s: no unallocated space in btrfs filesystem usage\n' "$2" >&2
+        return 1
+    fi
+    unallocated=${BASH_REMATCH[1]}
+}
+
+show_gib() {
+    printf -v "$1" '%d.%02d GiB' $(($2 / gib)) $(($2 % gib * 100 / gib))
+}
+
+turn_on_kernel_reclaim() {
+    local data=$1/allocation/data name=$2
+    if [[ ! -e $data/dynamic_reclaim || ! -e $data/periodic_reclaim ]]; then
+        printf '%s: this kernel cannot reclaim data block groups itself (Linux 6.11 or later can)\n' "$name"
+        return 0
+    fi
+    printf 1 >"$data/dynamic_reclaim" || return 1
+    printf 1 >"$data/periodic_reclaim" || return 1
+    printf '%s: dynamic and periodic reclaim of data block groups on\n' "$name"
+}
+
+balance() {
+    local mount=$1 name=$2 size unallocated low low_text free_text dusage
+    read_space "$mount" "$name" || return 1
+    low=$((size / 10 < 10 * gib ? size / 10 : 10 * gib))
+    show_gib low_text "$low"
+    show_gib free_text "$unallocated"
+    if ((unallocated >= low)); then
+        printf '%s: %s unallocated, not below %s: nothing to do\n' "$name" "$free_text" "$low_text"
+        return 0
+    fi
+    for dusage in 0 5 10 20 30; do
+        printf '%s: %s unallocated, below %s: balancing data with -dusage=%d\n' \
+            "$name" "$free_text" "$low_text" "$dusage"
+        # --enqueue waits for the kernel's own reclaim, which takes the same lock.
+        btrfs balance start --enqueue -dusage="$dusage" "$mount" || return 1
+        read_space "$mount" "$name" || return 1
+        show_gib free_text "$unallocated"
+        if ((unallocated >= low)); then
+            printf '%s: %s unallocated: done\n' "$name" "$free_text"
+            return 0
+        fi
+    done
+    printf '%s: %s unallocated after -dusage=30, still below %s\n' "$name" "$free_text" "$low_text"
+}
+
+# The kernel's reclaim needs a writable filesystem, which the superblock's
+# options tell even where a sandbox shows a mount read-only; a
+# balance needs a writable mount to run on.
+case ${1-} in
+kernel) options_column=FS-OPTIONS ;;
+balance) options_column=VFS-OPTIONS ;;
+*)
+    printf 'Usage: %s kernel|balance\n' "${0##*/}" >&2
+    exit 2
+    ;;
+esac
+
+status=0
+declare -A seen
+# findmnt -r prints TARGET with blanks, newlines and other unsafe characters
+# escaped as \xHH: messages keep that form, btrfs gets the decoded path.
+while read -r -u 3 options name uuid; do
+    if [[ $options != rw,* || -n ${seen[${uuid:-none}]-} ]]; then
+        continue
+    fi
+    seen[${uuid:-none}]=1
+    fs=/sys/fs/btrfs/$uuid
+    if [[ -z $uuid || ! -d $fs ]]; then
+        printf '%s: no /sys/fs/btrfs entry for its UUID "%s"\n' "$name" "$uuid" >&2
+        status=1
+        continue
+    fi
+    removable=no
+    for dev in "$fs/devices"/*; do
+        if [[ -e $dev ]] && on_removable_disk "$(realpath "$dev")"; then
+            removable=yes
+        fi
+    done
+    if [[ $removable == yes ]]; then
+        printf '%s: on a removable or USB disk, left alone\n' "$name"
+    elif [[ -e $fs/allocation/mixed ]]; then
+        printf '%s: data and metadata share block groups, left alone\n' "$name"
+    elif [[ $1 == kernel ]]; then
+        turn_on_kernel_reclaim "$fs" "$name" || status=1
+    else
+        printf -v mount '%b' "$name"
+        balance "$mount" "$name" || status=1
+    fi
+done 3< <(findmnt -t btrfs -n -r -o "$options_column",TARGET,UUID)
+exit "$status"

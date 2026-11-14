@@ -1,26 +1,42 @@
 post_install() {
-    systemctl enable big-btrfs-balance.service
+    systemctl enable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service big-btrfs-balance.timer
     systemctl --global enable deskbalance.service
 }
 
-# deskbalance is enabled on the upgrade that brings it, and only then, so an
-# administrator's disable survives later ones.
+# deskbalance and the Btrfs units are enabled on the upgrade that brings them,
+# and only then, so an administrator's disable survives later ones. The balance
+# used to run from big-btrfs-balance.service at every boot; it is stopped, in
+# case it still sleeps or balances, and its enable undone while the old unit
+# file, which has the [Install] section, is still in place.
 pre_upgrade() {
     if [ ! -e /usr/lib/systemd/user/deskbalance.service ]; then
         touch /run/auto-rules-io-new-deskbalance
     fi
+    if [ ! -e /usr/lib/systemd/system/big-btrfs-reclaim.service ]; then
+        if [ -e /etc/systemd/system/multi-user.target.wants/big-btrfs-balance.service ]; then
+            systemctl stop big-btrfs-balance.service
+            systemctl disable big-btrfs-balance.service
+        fi
+        touch /run/auto-rules-io-new-btrfs-units
+    fi
 }
 
 post_upgrade() {
-    systemctl enable big-btrfs-balance.service
     if [ -e /run/auto-rules-io-new-deskbalance ]; then
         rm -f /run/auto-rules-io-new-deskbalance
         systemctl --global enable deskbalance.service
     fi
-    sed -Ei 's|,space_cache=v2,autodefrag,compress-force=zstd:2,commit=15(\|,discard=async,ssd)|,compress-force=zstd|g' /etc/fstab 
+    if [ -e /run/auto-rules-io-new-btrfs-units ]; then
+        rm -f /run/auto-rules-io-new-btrfs-units
+        systemctl enable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service big-btrfs-balance.timer
+    fi
+    sed -Ei 's|,space_cache=v2,autodefrag,compress-force=zstd:2,commit=15(\|,discard=async,ssd)|,compress-force=zstd|g' /etc/fstab
 }
 
+# The timer is stopped too: a loaded timer outlives its file and would start a
+# service that is gone.
 pre_remove() {
-    systemctl disable big-btrfs-balance.service
+    systemctl disable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service
+    systemctl disable --now big-btrfs-balance.timer
     systemctl --global disable deskbalance.service
-} 
+}

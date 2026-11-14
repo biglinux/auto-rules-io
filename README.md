@@ -33,7 +33,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files, t
 | `etc/sysctl.d/91-memory.conf` | Swap, cache and writeback settings tuned for zram |
 | `etc/sysctl.d/99-games-tweaks.conf` | Raises `vm.max_map_count` for games and turns off core dumps |
 | `etc/modprobe.d/disable_snd_itco.conf` | Blacklists the Intel chipset watchdog and the PC speaker |
-| `usr/bin/big-btrfs-fix-to-timeshift`, `usr/bin/big-btrfs-balance`, `usr/lib/systemd/system/big-btrfs-balance.service` | Resets the Btrfs default subvolume and runs a light balance after boot |
+| `usr/bin/big-btrfs-fix-to-timeshift`, `usr/bin/big-btrfs-reclaim`, `usr/lib/systemd/system/big-btrfs-{fix-to-timeshift,reclaim,balance}.service`, `usr/lib/systemd/system/big-btrfs-balance.timer` | Resets the Btrfs default subvolume, turns on the kernel's reclaim of empty data chunks, and balances once a month when unallocated space runs low |
 
 ## Install
 
@@ -51,7 +51,7 @@ sudo udevadm trigger -c change && sudo sysctl --system
 
 The module blacklist waits for the reboot.
 
-The install script enables `big-btrfs-balance.service`, and on every upgrade it rewrites one specific set of old Btrfs mount options in `/etc/fstab` (`,space_cache=v2,autodefrag,compress-force=zstd:2,commit=15`, with or without `,discard=async,ssd`) to `,compress-force=zstd`. Other fstab lines are left alone.
+The install script enables `big-btrfs-reclaim.service`, `big-btrfs-fix-to-timeshift.service` and `big-btrfs-balance.timer` (on an upgrade, only on the one that brings them, which also disables the old per-boot `big-btrfs-balance.service`), and on every upgrade it rewrites one specific set of old Btrfs mount options in `/etc/fstab` (`,space_cache=v2,autodefrag,compress-force=zstd:2,commit=15`, with or without `,discard=async,ssd`) to `,compress-force=zstd`. Other fstab lines are left alone.
 
 ## I/O scheduler
 
@@ -190,10 +190,18 @@ snapd's XDG autostart (`snap userd --autostart`) only starts where snapd is enab
 
 ## Btrfs housekeeping
 
-`big-btrfs-balance.service` runs once per boot, after `multi-user.target`:
+Btrfs hands out disk space in chunks of about 1 GiB, one kind for file data and another for metadata. Deleting files leaves data chunks partly empty, and the space they hold stays allocated, so a filesystem can show plenty of free space yet have no unallocated space left for a new metadata chunk, and then it goes read-only. Each mounted, read-write Btrfs filesystem is looked after once, whichever subvolumes are mounted; one on a removable disk (the disk's `removable` flag in sysfs) or on a USB disk is left alone, and so is one whose data and metadata share block groups (`mkfs.btrfs --mixed`).
 
-1. `big-btrfs-fix-to-timeshift` resets the default subvolume to the top-level one (the parent of `@`), which Timeshift expects.
-2. Five minutes later, `big-btrfs-balance` runs `btrfs balance` with `-dusage=50 -musage=50` on `/`, and on `/home` if it is a different filesystem, under `nice 19` and `ionice -c 3` (the latter only counts on BFQ disks).
+- **At every boot**, `big-btrfs-reclaim.service` (`big-btrfs-reclaim kernel`) turns on `dynamic_reclaim` and `periodic_reclaim` in `/sys/fs/btrfs/<UUID>/allocation/data/`. The kernel then moves the data out of mostly empty data chunks and frees them on its own, harder the closer unallocated space gets to zero, aiming to keep 10 GiB (ten data chunks) unallocated, and it leaves recently used chunks alone. These switches came in Linux 6.11; on an older kernel the unit logs one line per filesystem and does nothing. Metadata is not touched.
+- **At every boot**, `big-btrfs-fix-to-timeshift.service` resets the default subvolume to the top-level one (the parent of `@`), which Timeshift expects.
+- **Once a month**, `big-btrfs-balance.timer` starts `big-btrfs-balance.service` (`big-btrfs-reclaim balance`), or at the next boot if the machine was off. Where unallocated space is below 10 GiB, or a tenth of the filesystem when that is less, it balances data only, with `-dusage=0` (empty chunks), then 5, 10, 20 and 30, and stops as soon as unallocated space is back above that line. Otherwise it logs the figures and does nothing, which is the usual case where the kernel's reclaim runs. It works on one filesystem at a time, under `Nice=19` and the idle I/O class (the latter only counts on BFQ disks). Metadata is never balanced: that can shrink the room metadata needs.
+
+Both boot units are ordered after `multi-user.target`, so boot does not wait for them. To see what they did:
+
+```bash
+journalctl -b -u big-btrfs-reclaim -u big-btrfs-fix-to-timeshift
+journalctl -u big-btrfs-balance
+```
 
 ## Odds and ends
 
