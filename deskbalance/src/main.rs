@@ -27,6 +27,9 @@
 //! runs as a service of the user manager whose tree it balances, and takes
 //! over the caps and moved jobs an instance that was killed left behind.
 
+// allow-noisy-log: stdout is the service's journal; each line records a cap,
+// a move or an action the kernel or systemd refused.
+
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::fd::AsFd;
