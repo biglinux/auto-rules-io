@@ -115,12 +115,14 @@ The reboot is not optional: systemd drops the setting but leaves the kernel's ta
 The latency target throttles `background.slice`, but a copy started from your file manager or a terminal lands in `app.slice`, right next to the browser you are waiting for, where the target cannot tell them apart. `deskbalance` is a user service that fixes that:
 
 - **A program starts** (a unit appears in `app.slice`): for the 10 s after the last start (30 s at most, then none for 10 s), `background.slice` and any `app.slice` unit burning more than an eighth of the CPUs (at least one) share a quarter of the CPUs (at least one), so the new program keeps whole cores.
-- **A job hogs the disk** (at a start, or whenever `app.slice` waits on the disk): the busiest job of a program scope that has run for a minute or more (younger ones may still be loading) moves to a scope of its own in `background.slice`, under the latency target, with room for what it allocates plus 256 MB of page cache, and without swap, so a big copy cannot push your programs out of RAM. "Job" means process group: the `cp` you started from a terminal moves, the terminal stays.
+- **A job hogs the disk** (at a start, or whenever `app.slice` waits on the disk): the busiest job of a program scope that has run for a minute or more (younger ones may still be loading) moves to a scope of its own in `background.slice`, under the latency target. Once a second deskbalance drops whatever page cache the job holds over 256 MB, so a big copy cannot push your programs out of RAM. It drops page cache only, never the job's own memory, and it sets the job no memory limit: a job made to wait under one waits holding whatever it holds, the graphics driver's locks included, and the desktop waits with it. "Job" means process group: the `cp` you started from a terminal moves, the terminal stays.
 - **The job goes quiet** for 10 s: it goes back to `app.slice`, in a scope named after the one it left.
 
-It blocks in inotify, a PSI trigger and a signalfd, so it does not wake up while nothing starts and nothing waits on the disk; while a job is moved, it looks at it once a second. On SIGTERM it lifts the CPU caps and puts every moved job back, and an instance that replaces a killed one takes over what it left. On a kernel without unprivileged PSI triggers, jobs move only when a program starts.
+It blocks in inotify, a PSI trigger and a signalfd, so it does not wake up while nothing starts and nothing waits on the disk; while a job is moved, it looks at it, and trims its page cache, once a second. On SIGTERM it lifts the CPU caps and puts every moved job back, and an instance that replaces a killed one takes over what it left. On a kernel without unprivileged PSI triggers, jobs move only when a program starts.
 
-Measured on three laptops while a job in a program scope, started a minute earlier, copies a 3 GB file in a loop. The page cache is dropped before each start, and each program runs without a window and quits once ready; each laptop ran the programs it has installed. Times in seconds, lowest–highest of 3 starts on the NVMe laptops and 2 on the HDD one (with no load, one start where a single value is shown):
+Measured on three laptops while a job in a program scope, started a minute earlier, copies a 3 GB file in a loop (`cp --reflink=never`: on Btrfs a plain `cp` clones the file and loads nothing). The page cache is dropped before each start, and each program runs without a window and quits once ready; each laptop ran the programs it has installed. Times in seconds, lowest–highest of 3 starts on the NVMe laptops and 2 on the HDD one (with no load, one start where a single value is shown):
+
+The *Copy, deskbalance on* column was measured while deskbalance held a moved job's page cache down with a memory limit, before it trimmed that cache itself; it needs a rerun, and so does the LibreOffice note under the table. The other two columns do not depend on deskbalance.
 
 | | No load | Copy, deskbalance off | Copy, deskbalance on |
 |---|---|---|---|
@@ -148,6 +150,7 @@ At rest it uses 0.6 MB of memory and no wakeups.
 The fine print:
 
 - A program that does the heavy I/O itself (a browser download, a game updater) moves as a whole, and comes back in a scope with `-deskbalance-…` added to its name.
+- Trimming the page cache needs Linux 6.11 or later, the first that can be told to drop page cache only (`swappiness=0` in `memory.reclaim`). On an older kernel a moved job keeps its page cache, and the log says so.
 - Any unit that appears in `app.slice` counts as a program starting, D-Bus-activated and timer-started ones included.
 - It does not know which window has the focus, so the program you are using can be the one capped for 10 s if it burns a lot of CPU while another one starts.
 - On Plasma, `krunner`, the polkit agent and the kscreen OSD run in `background.slice`, so they share that quarter of the CPUs for the 10 s after a program starts.
