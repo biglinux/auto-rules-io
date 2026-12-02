@@ -1,0 +1,26 @@
+# One I/O scheduler per whole disk: partitions, NVMe controllers and the eMMC
+# boot areas have none worth setting. A scheduler is written only where the
+# queue offers it (a multipath NVMe head offers none).
+ACTION!="add|change", GOTO="ioschedulers_end"
+SUBSYSTEM!="block", GOTO="ioschedulers_end"
+ENV{DEVTYPE}!="disk", GOTO="ioschedulers_end"
+
+# NVMe
+KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}=="*kyber*", ATTR{queue/scheduler}="kyber"
+
+# SATA or USB SSD
+KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}=="*kyber*", ATTR{queue/scheduler}="kyber"
+
+# eMMC, SD card
+KERNEL=="mmcblk[0-9]|mmcblk[0-9][0-9]", ATTR{queue/scheduler}=="*bfq*", ATTR{queue/scheduler}="bfq"
+
+# Rotational disk
+KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}=="*bfq*", ATTR{queue/scheduler}="bfq"
+
+# The highest APM level that still lets a disk spin down, on internal disks
+# only: USB sticks also report rotational, and a USB bridge may not pass the
+# ATA command on.
+SUBSYSTEMS=="usb", GOTO="ioschedulers_end"
+KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", TEST=="/usr/bin/hdparm", RUN+="/usr/bin/hdparm -B 127 /dev/%k"
+
+LABEL="ioschedulers_end"
