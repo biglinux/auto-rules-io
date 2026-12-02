@@ -1,10 +1,16 @@
 #!/bin/bash
 
 # Timeshift expects the default subvolume to be the top-level one, the parent
-# of @, so set it to that.
+# of @, so set it to that. A root that is not Btrfs has nothing to reset, and
+# one whose default is already right is left alone, so boot writes nothing.
 
-btrfs_id=$(btrfs subvolume list / | awk '$9 == "@" { print $7 }')
+[[ $(findmnt -n -o FSTYPE /) == btrfs ]] || exit 0
 
-if [[ -n $btrfs_id ]]; then
-    btrfs subvolume set-default "$btrfs_id" /
-fi
+subvolumes=$(btrfs subvolume list /) || exit 1
+parent=$(awk '$9 == "@" && NF == 9 { print $7 }' <<<"$subvolumes")
+[[ -n $parent ]] || exit 0
+
+default=$(btrfs subvolume get-default /) || exit 1
+[[ $default == "ID $parent "* ]] && exit 0
+
+btrfs subvolume set-default "$parent" /
