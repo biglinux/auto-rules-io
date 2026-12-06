@@ -27,15 +27,21 @@ on_removable_disk() {
     return 1
 }
 
+# Each switch came in its own kernel release, so each is turned on where it
+# exists.
 turn_on_kernel_reclaim() {
-    local data=$1/allocation/data name=$2
-    if [[ ! -e $data/dynamic_reclaim || ! -e $data/periodic_reclaim ]]; then
+    local data=$1/allocation/data name=$2 knob turned=()
+    for knob in dynamic_reclaim periodic_reclaim; do
+        if [[ -e $data/$knob ]]; then
+            printf 1 >"$data/$knob" || return 1
+            turned+=("$knob")
+        fi
+    done
+    if ((${#turned[@]} == 0)); then
         printf '%s: this kernel cannot reclaim data block groups itself (Linux 6.11 or later can)\n' "$name"
-        return 0
+    else
+        printf '%s: %s of data block groups on\n' "$name" "${turned[*]}"
     fi
-    printf 1 >"$data/dynamic_reclaim" || return 1
-    printf 1 >"$data/periodic_reclaim" || return 1
-    printf '%s: dynamic and periodic reclaim of data block groups on\n' "$name"
 }
 
 status=0
