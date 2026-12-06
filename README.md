@@ -144,7 +144,6 @@ snapd's XDG autostart (`snap userd --autostart`) only starts where snapd is enab
 
 | Setting | Value | Effect |
 |---|---|---|
-| `vm.page-cluster` | 0 | Swap in one page at a time; zram compresses pages individually |
 | `vm.vfs_cache_pressure` | 75 | Keep directory and inode caches a little longer |
 | `vm.watermark_scale_factor` | 150 | Wider gap between watermarks, so kswapd starts earlier |
 | `vm.dirty_background_bytes` / `vm.dirty_bytes` | 256 MB / 512 MB | At most 512 MB waiting to be written. On Btrfs, gigabytes waiting behind a big copy keep the metadata space every file creation needs, and programs stall for seconds |
