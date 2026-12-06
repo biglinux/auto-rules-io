@@ -3,8 +3,7 @@
 # attach to the kernel.
 # A kernel without sched_ext (another kernel booted) only gets it enabled.
 enable_scx() {
-    if [ ! -e /usr/lib/systemd/system/scx.service ] ||
-        systemctl is-enabled --quiet scx_loader.service 2>/dev/null ||
+    if systemctl is-enabled --quiet scx_loader.service 2>/dev/null ||
         systemctl is-active --quiet scx_loader.service 2>/dev/null; then
         return 0
     fi

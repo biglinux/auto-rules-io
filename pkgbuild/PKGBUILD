@@ -3,14 +3,12 @@
 pkgname=auto-rules-io
 pkgver=$(date +%y.%m.%d)
 pkgrel=$(date +%H%M)
-arch=('x86_64' 'aarch64')
+arch=('x86_64')
 license=('GPL')
 url="https://github.com/biglinux/auto-rules-io"
 pkgdesc="BigLinux CPU, I/O, memory and boot tuning"
 source=("git+https://github.com/biglinux/auto-rules-io.git")
-depends=("bash" "btrfs-progs" "systemd")
-# scx-scheds-biglinux is built for x86_64 only
-depends_x86_64=("scx-scheds-biglinux")
+depends=("bash" "btrfs-progs" "scx-scheds-biglinux" "systemd")
 optdepends=("hdparm: APM level 127 on rotational disks")
 makedepends=("git")
 md5sums=(SKIP)
