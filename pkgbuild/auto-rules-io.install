@@ -26,6 +26,11 @@ post_install() {
 pre_upgrade() {
     if [ -e /usr/lib/systemd/user/deskbalance.service ]; then
         systemctl --global disable deskbalance.service
+        # Left running, deskbalance keeps capping jobs until logout; stopped,
+        # it hands back the jobs it moved and capped.
+        loginctl list-users --no-legend | while read -r _ user _; do
+            systemctl --user --machine="$user@" stop deskbalance.service
+        done
     fi
     if [ -e /usr/lib/systemd/system/big-btrfs-balance.timer ]; then
         systemctl disable --now big-btrfs-balance.timer
