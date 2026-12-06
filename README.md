@@ -11,6 +11,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 - [What's in the box](#whats-in-the-box)
 - [Install](#install)
 - [CPU scheduler](#cpu-scheduler)
+- [CPU frequency](#cpu-frequency)
 - [I/O scheduler](#io-scheduler)
 - [Disk latency target for the session](#disk-latency-target-for-the-session)
 - [Faster boot and login](#faster-boot-and-login)
@@ -18,12 +19,15 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 - [Memory and swap](#memory-and-swap)
 - [Btrfs housekeeping](#btrfs-housekeeping)
 - [Odds and ends](#odds-and-ends)
+- [Checks](#checks)
 - [License](#license)
 
 ## What's in the box
 
 | File | What it does |
 |---|---|
+| `usr/bin/auto-rules-io-pstate`, `usr/lib/systemd/system/auto-rules-io-pstate.service` | Picks the CPU pstate mode, passive or active, for the processor at boot |
+| `usr/share/libalpm/scripts/auto-rules-io-iso-pstate-parameters` and its hook | Once, removes the pstate parameters older ISOs wrote into the kernel command line |
 | `usr/lib/udev/rules.d/60-ioschedulers.rules` | Picks the I/O scheduler per disk type; sets APM level 127 on internal rotational disks |
 | `usr/lib/systemd/system/user.slice.d/50-io-latency.conf` | 20 ms disk latency target for every login session |
 | `usr/lib/systemd/system/user@.service.d/50-io-latency.conf` | Hands the `io` controller to the user manager |
@@ -47,13 +51,19 @@ sudo pacman -S auto-rules-io
 
 pacman reloads systemd on install, so the drop-ins are picked up right away; the ldconfig and snapd ones only matter at the next boot and login anyway. Its hooks also apply the sysctl files and the scheduler rules at once. Every file lives under `/usr/lib`: to change one, put a file of the same name in the matching directory under `/etc`, which replaces it.
 
-The install script enables `big-btrfs-reclaim.service` and `big-btrfs-fix-to-timeshift.service` (on an upgrade, only on the one that brings them; an upgrade also disables the balance units older versions shipped). It does not touch `/etc/fstab`.
+The install script enables `big-btrfs-reclaim.service`, `big-btrfs-fix-to-timeshift.service` and `auto-rules-io-pstate.service` (on an upgrade, only on the one that brings them; an upgrade also disables the balance units older versions shipped). It does not touch `/etc/fstab`.
 
 ## CPU scheduler
 
 The package depends on [`scx-scheds-biglinux`](https://github.com/biglinux/scx-scheds-biglinux), which runs `scx_cosmos`, a [sched_ext](https://docs.kernel.org/scheduler/sched-ext.html) scheduler, through scx_loader from boot, and sets the kernel's own scheduler for the times none runs. Its README has the measurements and how to choose another scheduler.
 
 `scx_cosmos` places tasks by their own behavior and ignores cgroup CPU weights, so while it runs, the weight `machine.slice` gets (see [Virtual machines and containers](#virtual-machines-and-containers)) and uresourced's boost of the active user and app do not apply. Memory and disk priorities are unaffected.
+
+## CPU frequency
+
+`auto-rules-io-pstate.service` puts Intel CPUs without HWP, and Ice Lake and Tiger Lake (family 6, models 125, 126, 140 and 141), in the `passive` pstate mode at boot, where the kernel's `schedutil` governor follows each core's load; every other Intel CPU and every AMD CPU gets the `active` mode, where the power profile's energy preference sets the speed. On those Intel CPUs schedutil answered bursts and audio sooner for the same power; elsewhere the active mode cost less power in video and at idle. A mode set on the kernel command line (`intel_pstate=` or `amd_pstate=`) is kept. After a switch it restarts power-profiles-daemon, which then drives the new mode. The install script runs it at once, so an upgrade applies without a reboot.
+
+BigLinux ISOs from 2022 to 2024 and the BigCommunity minimal ISO from 2025 to 2026 wrote `intel_pstate=`, `amd_pstate=` and `cpuidle.governor=teo` into the installed system's `GRUB_CMDLINE_LINUX_DEFAULT`, so the service kept their mode. Once, `auto-rules-io-iso-pstate-parameters` removes them, only from a line that also holds those ISOs' fixed parameters (`nosoftlockup audit=0 nomce skew_tick=1 intremap=off`), keeps the previous file as `/etc/default/grub.before-pstate-cleanup` and runs `update-grub`. A marker in `/var/lib/auto-rules-io` keeps it from running again, so a parameter set later stays.
 
 ## I/O scheduler
 
@@ -157,6 +167,14 @@ journalctl -b -u big-btrfs-reclaim -u big-btrfs-fix-to-timeshift
 
 - `99-auto-rules-io-games.conf` sets `vm.max_map_count` to 2147483642, the value SteamOS uses for games. The `99-` prefix puts it after Manjaro's `10-manjaro.conf`, which sets it too: sysctl files apply in name order, and the later name wins.
 - `disable_snd_itco.conf` blacklists `iTCO_wdt`, the Intel chipset watchdog, which nothing on the desktop arms, and `pcspkr`, the PC speaker, so nothing beeps at you from the motherboard. It applies from the next boot.
+
+## Checks
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+`systemd-exposure.json` records the `systemd-analyze security` score of each system service, so a change that raises it stands out in review.
 
 ## License
 

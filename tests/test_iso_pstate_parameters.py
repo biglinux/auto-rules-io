@@ -1,0 +1,163 @@
+"""The pstate parameters older ISOs wrote are removed once, from their lines only."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = (
+    Path(__file__).resolve().parents[1]
+    / "auto-rules-io/usr/share/libalpm/scripts/auto-rules-io-iso-pstate-parameters"
+)
+MARKER = "var/lib/auto-rules-io/iso-pstate-parameters-removed"
+
+# Kernel command lines as the ISOs wrote them (BigLinux iso-profiles 2023,
+# BigCommunity minimal profile 2025), and what is left after the cleanup.
+BIGLINUX_2023 = (
+    "nvidia-drm.modeset=1 nouveau.modeset=0 i915.modeset=1 nowatchdog rw nosoftlockup audit=0 nomce "
+    "skew_tick=1 intremap=off intel_pstate=active amd_pstate=passive cpuidle.governor=teo clearcpuid=514 quiet"
+)
+BIGLINUX_2023_CLEAN = (
+    "nvidia-drm.modeset=1 nouveau.modeset=0 i915.modeset=1 nowatchdog rw nosoftlockup audit=0 nomce "
+    "skew_tick=1 intremap=off clearcpuid=514 quiet"
+)
+COMMUNITY_2025 = (
+    "loglevel=4 rw nosoftlockup audit=0 nomce skew_tick=1 intremap=off intel_pstate=active "
+    "amd_pstate=passive cpuidle.governor=teo split_lock_detect=off loglevel=3"
+)
+COMMUNITY_2025_CLEAN = "loglevel=4 rw nosoftlockup audit=0 nomce skew_tick=1 intremap=off split_lock_detect=off loglevel=3"
+
+
+class RemoveIsoPstateParametersTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.root = base / "root"
+        self.bin = base / "bin"
+        self.calls = base / "update-grub-calls"
+        (self.root / "etc/default").mkdir(parents=True)
+        self.bin.mkdir()
+        update_grub = self.bin / "update-grub"
+        update_grub.write_text(
+            f'#!/bin/sh\necho run >> "{self.calls}"\n', encoding="utf-8"
+        )
+        update_grub.chmod(0o755)
+        self.fake_virt("exit 1")
+        self.grub = self.root / "etc/default/grub"
+
+    def fake_virt(self, body):
+        virt = self.bin / "systemd-detect-virt"
+        virt.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        virt.chmod(0o755)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_grub(self, cmdline):
+        self.grub.write_text(
+            f'GRUB_DEFAULT=saved\nGRUB_CMDLINE_LINUX_DEFAULT="{cmdline}"\nGRUB_CMDLINE_LINUX=""\n',
+            encoding="utf-8",
+        )
+
+    def cmdline(self):
+        for line in self.grub.read_text(encoding="utf-8").splitlines():
+            if line.startswith("GRUB_CMDLINE_LINUX_DEFAULT="):
+                return line.split("=", 1)[1].strip('"')
+        return None
+
+    def run_script(self):
+        env = {
+            **os.environ,
+            "ROOT_DIR": str(self.root),
+            "PATH": f"{self.bin}:{os.environ['PATH']}",
+        }
+        subprocess.run(
+            ["bash", str(SCRIPT)], env=env, check=True, capture_output=True, timeout=10
+        )
+
+    def update_grub_runs(self):
+        return (
+            len(self.calls.read_text(encoding="utf-8").splitlines())
+            if self.calls.exists()
+            else 0
+        )
+
+    def test_iso_lines_cleaned(self):
+        for cmdline, expected in (
+            (BIGLINUX_2023, BIGLINUX_2023_CLEAN),
+            (COMMUNITY_2025, COMMUNITY_2025_CLEAN),
+        ):
+            with self.subTest(cmdline):
+                (self.root / MARKER).unlink(missing_ok=True)
+                self.calls.unlink(missing_ok=True)
+                self.write_grub(cmdline)
+                self.run_script()
+                self.assertEqual(self.cmdline(), expected)
+                before = self.root / "etc/default/grub.before-pstate-cleanup"
+                self.assertIn(cmdline, before.read_text(encoding="utf-8"))
+                self.assertEqual(self.update_grub_runs(), 1)
+
+    def test_cleanup_runs_once(self):
+        self.write_grub(BIGLINUX_2023)
+        self.run_script()
+        # The administrator puts a mode back afterwards: later upgrades keep it.
+        self.write_grub(BIGLINUX_2023)
+        self.run_script()
+        self.assertEqual(self.cmdline(), BIGLINUX_2023)
+        self.assertEqual(self.update_grub_runs(), 1)
+
+    def test_manual_parameters_kept(self):
+        manual = "quiet splash intel_pstate=active amd_pstate=active"
+        self.write_grub(manual)
+        self.run_script()
+        self.assertEqual(self.cmdline(), manual)
+        self.assertEqual(self.update_grub_runs(), 0)
+        self.assertTrue((self.root / MARKER).exists())
+
+    def test_admin_line_kept(self):
+        self.grub.write_text(
+            f'GRUB_CMDLINE_LINUX_DEFAULT="{BIGLINUX_2023}"\n'
+            'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT amd_pstate=guided"\n',
+            encoding="utf-8",
+        )
+        self.run_script()
+        lines = self.grub.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(
+            lines[0], f'GRUB_CMDLINE_LINUX_DEFAULT="{BIGLINUX_2023_CLEAN}"'
+        )
+        self.assertEqual(
+            lines[1],
+            'GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT amd_pstate=guided"',
+        )
+
+    def test_image_build_skipped(self):
+        """An ISO chroot leaves no marker, so installed systems still clean up."""
+        self.fake_virt("exit 0")
+        self.write_grub(BIGLINUX_2023)
+        self.run_script()
+        self.assertEqual(self.cmdline(), BIGLINUX_2023)
+        self.assertFalse((self.root / MARKER).exists())
+
+    def test_earlier_marker_counts(self):
+        """A testing build of a compatibility package already cleaned up."""
+        earlier = (
+            self.root
+            / "var/lib/comm-improve-compatibility/iso-pstate-parameters-removed"
+        )
+        earlier.parent.mkdir(parents=True)
+        earlier.touch()
+        self.write_grub(BIGLINUX_2023)
+        self.run_script()
+        self.assertEqual(self.cmdline(), BIGLINUX_2023)
+        self.assertEqual(self.update_grub_runs(), 0)
+
+    def test_missing_grub_file_ignored(self):
+        self.grub.parent.rmdir()
+        self.run_script()
+        self.assertTrue((self.root / MARKER).exists())
+        self.assertEqual(self.update_grub_runs(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
