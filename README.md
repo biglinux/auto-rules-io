@@ -1,6 +1,6 @@
 # auto-rules-io
 
-**I/O, memory and boot tuning for [BigLinux](https://www.biglinux.com.br).**
+**CPU, I/O, memory and boot tuning for [BigLinux](https://www.biglinux.com.br).**
 
 Your laptop has one disk, and everybody wants it at the same time: the indexer, the package manager, the backup, the browser you just clicked on. Guess which one you are waiting for. This package makes sure it is the browser that gets through, picks a sane I/O scheduler for each disk, and stops the boot from redoing work pacman already did.
 
@@ -10,6 +10,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 
 - [What's in the box](#whats-in-the-box)
 - [Install](#install)
+- [CPU scheduler](#cpu-scheduler)
 - [I/O scheduler](#io-scheduler)
 - [Disk latency target for the session](#disk-latency-target-for-the-session)
 - [Faster boot and login](#faster-boot-and-login)
@@ -23,6 +24,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 
 | File | What it does |
 |---|---|
+| `usr/lib/sysctl.d/90-auto-rules-io-scheduler.conf` | Turns linux-big's BORE patch off, for the times no sched_ext scheduler runs |
 | `usr/lib/udev/rules.d/60-ioschedulers.rules` | Picks the I/O scheduler per disk type; sets APM level 127 on internal rotational disks |
 | `usr/lib/systemd/system/user.slice.d/50-io-latency.conf` | 20 ms disk latency target for every login session |
 | `usr/lib/systemd/system/user@.service.d/50-io-latency.conf` | Hands the `io` controller to the user manager |
@@ -46,7 +48,25 @@ sudo pacman -S auto-rules-io
 
 pacman reloads systemd on install, so the drop-ins are picked up right away; the ldconfig and snapd ones only matter at the next boot and login anyway. Its hooks also apply the sysctl files and the scheduler rules at once. Every file lives under `/usr/lib`: to change one, put a file of the same name in the matching directory under `/etc`, which replaces it.
 
-The install script enables `big-btrfs-reclaim.service` and `big-btrfs-fix-to-timeshift.service` (on an upgrade, only on the one that brings them; an upgrade also disables the balance units older versions shipped). It does not touch `/etc/fstab`.
+The install script enables `big-btrfs-reclaim.service` and `big-btrfs-fix-to-timeshift.service` (on an upgrade, only on the one that brings them; an upgrade also disables the balance units older versions shipped), and `scx.service` from `scx-scheds-biglinux` (see [CPU scheduler](#cpu-scheduler)). It does not touch `/etc/fstab`.
+
+## CPU scheduler
+
+The package depends on `scx-scheds-biglinux`, BigLinux's build of `scx-scheds` with patches to `scx_cosmos`, and enables its `scx.service`, which loads `scx_cosmos`, a [sched_ext](https://docs.kernel.org/scheduler/sched-ext.html) scheduler, into the kernel at boot. It is the scheduler that unit starts by default. It hands the processor first to the tasks that run briefly and sleep, the way a video player, the compositor and a terminal you type in do, so a build in the background takes the rest without making them wait.
+
+On an 8-core Ryzen laptop, with `cargo build -j16` of a 616-crate workspace running beside a fullscreen 1080p60 video decoded in software (as Chrome does on NVIDIA), the video dropped 7-12 frames in a minute under `scx_cosmos`, 77-93 under the kernel's own EEVDF and 227-310 under EEVDF with BORE. A thread waking every 16 ms was at most 2-4 ms late, against 5-9 ms. The build used the same CPU time in every case, and idle power did not change. On a 2-core Sandy Bridge laptop with six compiler loops and swap on its hard disk, the video waited 3-5 s per minute for the CPU, against 8-9 s under EEVDF.
+
+When no sched_ext scheduler runs (another kernel, the unit disabled or a scheduler the kernel unloaded), the kernel's fair scheduler takes over. On linux-big that is EEVDF with the BORE patch, which `90-auto-rules-io-scheduler.conf` turns off: BORE cost the same video three times EEVDF's dropped frames, and none of its settings closed the gap.
+
+`scx_cosmos` places tasks by their own behavior and ignores cgroup CPU weights, so while it runs, the weight `machine.slice` gets (see [Virtual machines and containers](#virtual-machines-and-containers)) and uresourced's boost of the active user and app do not apply. Memory and disk priorities are unaffected.
+
+To pick another scheduler, set `SCX_SCHEDULER` in `/etc/default/scx` and restart `scx.service`; to go back to the kernel's, disable it:
+
+```bash
+sudo systemctl disable --now scx.service
+```
+
+Where `scx_loader.service` is enabled, the install script leaves `scx.service` alone, since only one scheduler can be loaded. Removing auto-rules-io leaves `scx.service` as it is.
 
 ## I/O scheduler
 
@@ -116,7 +136,7 @@ snapd's XDG autostart (`snap userd --autostart`) only starts where snapd is enab
 
 ## Virtual machines and containers
 
-`machine.slice`, where libvirt VMs and systemd-nspawn containers run, gets `CPUWeight=20` against the default 100 of `user.slice`: while both want the processor, the sessions get five times its share, so a busy VM cannot make the desktop stutter. It is a share, not a limit: an idle desktop leaves the VMs every free CPU. Their disk I/O is already throttled by the session's latency target.
+`machine.slice`, where libvirt VMs and systemd-nspawn containers run, gets `CPUWeight=20` against the default 100 of `user.slice`: while both want the processor, the sessions get five times its share. It is a share, not a limit: an idle desktop leaves the VMs every free CPU. The weight applies under the kernel's fair scheduler; `scx_cosmos` ignores it and keeps the desktop responsive by favoring tasks that run briefly (see [CPU scheduler](#cpu-scheduler)). Their disk I/O is already throttled by the session's latency target.
 
 ## Memory and swap
 

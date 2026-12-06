@@ -1,5 +1,22 @@
+# scx.service (scx-scheds-biglinux) runs its default sched_ext scheduler, scx_cosmos.
+# Left alone where scx_loader starts the schedulers instead: only one can
+# attach to the kernel.
+# A kernel without sched_ext (another kernel booted) only gets it enabled.
+enable_scx() {
+    if [ ! -e /usr/lib/systemd/system/scx.service ] ||
+        systemctl is-enabled --quiet scx_loader.service 2>/dev/null ||
+        systemctl is-active --quiet scx_loader.service 2>/dev/null; then
+        return 0
+    fi
+    systemctl enable scx.service
+    if [ -d /sys/kernel/sched_ext ]; then
+        systemctl start scx.service
+    fi
+}
+
 post_install() {
     systemctl enable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service
+    enable_scx
 }
 
 # New units are enabled only on the upgrade that brings them, so an
@@ -21,12 +38,19 @@ pre_upgrade() {
         fi
         touch /run/auto-rules-io-new-btrfs-units
     fi
+    if [ ! -e /usr/lib/sysctl.d/90-auto-rules-io-scheduler.conf ]; then
+        touch /run/auto-rules-io-enable-scx
+    fi
 }
 
 post_upgrade() {
     if [ -e /run/auto-rules-io-new-btrfs-units ]; then
         rm -f /run/auto-rules-io-new-btrfs-units
         systemctl enable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service
+    fi
+    if [ -e /run/auto-rules-io-enable-scx ]; then
+        rm -f /run/auto-rules-io-enable-scx
+        enable_scx
     fi
 }
 
