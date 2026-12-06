@@ -1,40 +1,5 @@
-# scx_loader (scx-tools) loads the sched_ext scheduler its configuration names
-# at boot and lets the desktop switch schedulers over D-Bus; scx_cosmos comes
-# from scx-scheds-biglinux. Where the administrator wrote a configuration in
-# either place scx_loader reads first, nothing is changed. A kernel without
-# sched_ext (another kernel booted) only gets the service enabled.
-loader_conf=/etc/scx_loader.toml
-
-enable_scx_loader() {
-    if [ -e "$loader_conf" ] || [ -e /etc/scx_loader/config.toml ]; then
-        return 0
-    fi
-    if ! printf '%s\n' \
-        '# Scheduler scx_loader starts at boot; remove the line and restart' \
-        '# scx_loader.service to keep the kernel'"'"'s own.' \
-        'default_sched = "scx_cosmos"' >"$loader_conf"; then
-        echo "auto-rules-io: could not write $loader_conf; scheduler left as it was"
-        return 1
-    fi
-    # Only one scheduler can attach: scx.service, which older versions enabled,
-    # gives way. Its settings file is not read by scx_loader.
-    if systemctl is-enabled --quiet scx.service 2>/dev/null; then
-        systemctl disable --now scx.service
-        if grep -qv -e '^[[:space:]]*#' -e '^[[:space:]]*$' -e '^SCX_SCHEDULER=scx_cosmos$' /etc/default/scx 2>/dev/null; then
-            echo "auto-rules-io: /etc/default/scx is no longer read; scx_loader starts scx_cosmos, set by $loader_conf"
-        fi
-    fi
-    systemctl enable scx_loader.service
-    # Restarted, not started: a loader D-Bus activated before the file existed
-    # runs without a default.
-    if [ -d /sys/kernel/sched_ext ] && ! systemctl restart scx_loader.service; then
-        echo "auto-rules-io: scx_loader did not start; see journalctl -u scx_loader"
-    fi
-}
-
 post_install() {
     systemctl enable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service
-    enable_scx_loader
 }
 
 # New units are enabled only on the upgrade that brings them, so an
@@ -61,23 +26,12 @@ pre_upgrade() {
         fi
         touch /run/auto-rules-io-new-btrfs-units
     fi
-    if [ ! -e /usr/lib/sysctl.d/90-auto-rules-io-scheduler.conf ]; then
-        touch /run/auto-rules-io-enable-scx
-    fi
 }
 
 post_upgrade() {
     if [ -e /run/auto-rules-io-new-btrfs-units ]; then
         rm -f /run/auto-rules-io-new-btrfs-units
         systemctl enable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service
-    fi
-    # Upgrades from versions without a scheduler, or from those that ran
-    # scx_cosmos through scx.service.
-    if [ -e /run/auto-rules-io-enable-scx ]; then
-        rm -f /run/auto-rules-io-enable-scx
-        enable_scx_loader
-    elif systemctl is-enabled --quiet scx.service 2>/dev/null; then
-        enable_scx_loader
     fi
 }
 

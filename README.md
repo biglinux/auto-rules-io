@@ -24,7 +24,6 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 
 | File | What it does |
 |---|---|
-| `usr/lib/sysctl.d/90-auto-rules-io-scheduler.conf` | Turns linux-big's BORE patch off, for the times no sched_ext scheduler runs |
 | `usr/lib/udev/rules.d/60-ioschedulers.rules` | Picks the I/O scheduler per disk type; sets APM level 127 on internal rotational disks |
 | `usr/lib/systemd/system/user.slice.d/50-io-latency.conf` | 20 ms disk latency target for every login session |
 | `usr/lib/systemd/system/user@.service.d/50-io-latency.conf` | Hands the `io` controller to the user manager |
@@ -48,21 +47,13 @@ sudo pacman -S auto-rules-io
 
 pacman reloads systemd on install, so the drop-ins are picked up right away; the ldconfig and snapd ones only matter at the next boot and login anyway. Its hooks also apply the sysctl files and the scheduler rules at once. Every file lives under `/usr/lib`: to change one, put a file of the same name in the matching directory under `/etc`, which replaces it.
 
-The install script enables `big-btrfs-reclaim.service` and `big-btrfs-fix-to-timeshift.service` (on an upgrade, only on the one that brings them; an upgrade also disables the balance units older versions shipped), and `scx_loader.service` from `scx-tools` (see [CPU scheduler](#cpu-scheduler)). It does not touch `/etc/fstab`.
+The install script enables `big-btrfs-reclaim.service` and `big-btrfs-fix-to-timeshift.service` (on an upgrade, only on the one that brings them; an upgrade also disables the balance units older versions shipped). It does not touch `/etc/fstab`.
 
 ## CPU scheduler
 
-The package depends on `scx-scheds-biglinux`, BigLinux's build of `scx-scheds` with patches to `scx_cosmos`, and on `scx-tools`. It writes `/etc/scx_loader.toml` with `default_sched = "scx_cosmos"` and enables `scx_loader.service`, which loads `scx_cosmos`, a [sched_ext](https://docs.kernel.org/scheduler/sched-ext.html) scheduler, into the kernel at boot. It hands the processor first to the tasks that run briefly and sleep, the way a video player, the compositor and a terminal you type in do, so a build in the background takes the rest without making them wait.
-
-On an 8-core Ryzen laptop, with `cargo build -j16` of a 616-crate workspace running beside a fullscreen 1080p60 video decoded in software (as Chrome does on NVIDIA), the video dropped 7-12 frames in a minute under `scx_cosmos`, 77-93 under the kernel's own EEVDF and 227-310 under EEVDF with BORE. A thread waking every 16 ms was at most 2-4 ms late, against 5-9 ms. The build used the same CPU time in every case, and idle power did not change. On a 2-core Sandy Bridge laptop with six compiler loops and swap on its hard disk, the video waited 3-5 s per minute for the CPU, against 8-9 s under EEVDF.
-
-When no sched_ext scheduler runs (another kernel, the unit disabled or a scheduler the kernel unloaded), the kernel's fair scheduler takes over. On linux-big that is EEVDF with the BORE patch, which `90-auto-rules-io-scheduler.conf` turns off: BORE cost the same video three times EEVDF's dropped frames, and none of its settings closed the gap.
+The package depends on [`scx-scheds-biglinux`](https://github.com/biglinux/scx-scheds-biglinux), which runs `scx_cosmos`, a [sched_ext](https://docs.kernel.org/scheduler/sched-ext.html) scheduler, through scx_loader from boot, and sets the kernel's own scheduler for the times none runs. Its README has the measurements and how to choose another scheduler.
 
 `scx_cosmos` places tasks by their own behavior and ignores cgroup CPU weights, so while it runs, the weight `machine.slice` gets (see [Virtual machines and containers](#virtual-machines-and-containers)) and uresourced's boost of the active user and app do not apply. Memory and disk priorities are unaffected.
-
-scx_loader also answers on the system bus (`org.scx.Loader`), so a desktop can switch schedulers and modes; polkit asks for the administrator password and keeps the authorization for a few minutes. A switch lasts until the next boot, which starts `default_sched` again. To change the scheduler for good, edit `default_sched` in `/etc/scx_loader.toml` and restart `scx_loader.service`; to keep the kernel's own scheduler, remove that line (an empty file stops scx_loader from starting) and restart the service. Disabling the service is not enough: the desktop starts it again through D-Bus, and it then loads `default_sched`.
-
-The install script writes `/etc/scx_loader.toml` only where neither it nor `/etc/scx_loader/config.toml` exists, so an administrator's configuration is kept. Upgrading from a version that ran `scx_cosmos` through `scx.service` disables that unit and moves to scx_loader, since only one scheduler can be loaded; `/etc/default/scx`, which that unit read, is no longer used. Removing auto-rules-io leaves scx_loader as it is.
 
 ## I/O scheduler
 
