@@ -19,8 +19,9 @@ KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}=="*bfq*", 
 
 # The highest APM level that still lets a disk spin down, on internal disks
 # only: USB sticks also report rotational, and a USB bridge may not pass the
-# ATA command on.
+# ATA command on. Set once when the disk appears: a change event would wake a
+# disk in standby.
 SUBSYSTEMS=="usb", GOTO="ioschedulers_end"
-KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", TEST=="/usr/bin/hdparm", RUN+="/usr/bin/hdparm -B 127 /dev/%k"
+ACTION=="add", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", TEST=="/usr/bin/hdparm", RUN+="/usr/bin/hdparm -B 127 /dev/%k"
 
 LABEL="ioschedulers_end"
