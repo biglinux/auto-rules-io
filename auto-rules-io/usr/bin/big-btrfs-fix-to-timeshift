@@ -3,8 +3,11 @@
 # Timeshift expects the default subvolume to be the top-level one, the parent
 # of @, so set it to that. A root that is not Btrfs has nothing to reset, and
 # one whose default is already right is left alone, so boot writes nothing.
+# Only a boot that names its root subvolume (rootflags=subvol=) is safe to
+# change: one that boots the default subvolume would find the top level next.
 
 [[ $(findmnt -n -o FSTYPE /) == btrfs ]] || exit 0
+[[ $(</proc/cmdline) =~ (^|[[:space:]])rootflags=([^[:space:]]*,)?subvol= ]] || exit 0
 
 subvolumes=$(btrfs subvolume list /) || exit 1
 parent=$(awk '$9 == "@" && NF == 9 { print $7 }' <<<"$subvolumes")
