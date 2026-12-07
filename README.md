@@ -4,7 +4,7 @@
 
 Your laptop has one disk, and everybody wants it at the same time: the indexer, the package manager, the backup, the browser you just clicked on. Guess which one you are waiting for. This package makes sure it is the browser that gets through, picks a sane I/O scheduler for each disk, and stops the boot from redoing work pacman already did.
 
-No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files and two short shell scripts.
+No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files and four short shell scripts.
 
 ## Contents
 
@@ -36,7 +36,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 | `usr/lib/systemd/user/app-snap\x2duserd\x2dautostart@autostart.service.d/50-snapd.conf` | Runs snapd's login helper only where snapd is enabled |
 | `usr/lib/systemd/system/machine.slice.d/50-cpu-weight.conf` | Gives VMs and containers a fifth of the session's CPU share when both are busy |
 | `usr/lib/tmpfiles.d/auto-rules-io-thp.conf` | Transparent huge pages compact in the background, not in the program that asks |
-| `usr/lib/sysctl.d/90-auto-rules-io-memory.conf` | Swap, cache and writeback settings tuned for zram |
+| `usr/lib/sysctl.d/90-auto-rules-io-memory.conf` | Cache, watermark, writeback and compaction settings tuned for zram |
 | `usr/lib/sysctl.d/99-auto-rules-io-games.conf` | Raises `vm.max_map_count` for games |
 | `usr/lib/modprobe.d/disable_snd_itco.conf` | Blacklists the Intel chipset watchdog and the PC speaker |
 | `usr/bin/big-btrfs-fix-to-timeshift`, `usr/bin/big-btrfs-reclaim`, `usr/lib/systemd/system/big-btrfs-{fix-to-timeshift,reclaim}.service` | Resets the Btrfs default subvolume and turns on the kernel's reclaim of mostly empty data chunks |
