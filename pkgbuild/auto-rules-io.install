@@ -67,6 +67,12 @@ pre_upgrade() {
             systemctl disable big-btrfs-balance.service
         fi
         touch /run/auto-rules-io-new-btrfs-units
+        # big-btrfs-fix-to-timeshift.service is older: an administrator's
+        # disable of it stays.
+        if [ ! -e /usr/lib/systemd/system/big-btrfs-fix-to-timeshift.service ] ||
+            systemctl is-enabled --quiet big-btrfs-fix-to-timeshift.service; then
+            touch /run/auto-rules-io-enable-fix-to-timeshift
+        fi
     fi
     if [ ! -e /usr/lib/systemd/system/auto-rules-io-pstate.service ] && ! old_pstate_turned_off; then
         touch /run/auto-rules-io-new-pstate-unit
@@ -76,7 +82,11 @@ pre_upgrade() {
 post_upgrade() {
     if [ -e /run/auto-rules-io-new-btrfs-units ]; then
         rm -f /run/auto-rules-io-new-btrfs-units
-        systemctl enable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service
+        systemctl enable big-btrfs-reclaim.service
+    fi
+    if [ -e /run/auto-rules-io-enable-fix-to-timeshift ]; then
+        rm -f /run/auto-rules-io-enable-fix-to-timeshift
+        systemctl enable big-btrfs-fix-to-timeshift.service
     fi
     if [ -e /run/auto-rules-io-new-pstate-unit ]; then
         rm -f /run/auto-rules-io-new-pstate-unit
