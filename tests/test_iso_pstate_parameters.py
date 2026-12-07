@@ -115,6 +115,33 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
         self.assertEqual(self.update_grub_runs(), 0)
         self.assertTrue((self.root / MARKER).exists())
 
+    def test_admin_mode_kept(self):
+        """A mode the ISOs never wrote stays on an ISO line."""
+        self.write_grub(BIGLINUX_2023.replace("intel_pstate=active", "intel_pstate=disable"))
+        self.run_script()
+        self.assertEqual(
+            self.cmdline(),
+            BIGLINUX_2023_CLEAN.replace("intremap=off", "intremap=off intel_pstate=disable"),
+        )
+
+    def test_failed_update_grub_retried(self):
+        """A failed update-grub leaves the marker unwritten and runs again next time."""
+        self.write_grub(BIGLINUX_2023)
+        update_grub = self.bin / "update-grub"
+        update_grub.write_text(
+            f'#!/bin/sh\necho run >> "{self.calls}"\nexit 1\n', encoding="utf-8"
+        )
+        self.run_script()
+        self.assertEqual(self.cmdline(), BIGLINUX_2023_CLEAN)
+        self.assertFalse((self.root / MARKER).exists())
+
+        update_grub.write_text(
+            f'#!/bin/sh\necho run >> "{self.calls}"\n', encoding="utf-8"
+        )
+        self.run_script()
+        self.assertEqual(self.update_grub_runs(), 2)
+        self.assertTrue((self.root / MARKER).exists())
+
     def test_admin_line_kept(self):
         self.grub.write_text(
             f'GRUB_CMDLINE_LINUX_DEFAULT="{BIGLINUX_2023}"\n'

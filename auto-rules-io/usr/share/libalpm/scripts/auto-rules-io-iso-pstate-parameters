@@ -8,11 +8,14 @@
 # GRUB_CMDLINE_LINUX_DEFAULT, and the installer copied them to the installed
 # system. auto-rules-io-pstate leaves a mode set there alone, so those systems
 # kept the ISO's mode. Only a line that also holds those ISOs' fixed parameters
-# (nosoftlockup audit=0 nomce skew_tick=1 intremap=off) is changed, and the old
-# file is kept beside it. Once it is clean, or holds no such line, the marker
+# (nosoftlockup audit=0 nomce skew_tick=1 intremap=off) is changed, only the
+# modes those ISOs wrote (active, passive, guided) are removed, so a value such
+# as intel_pstate=disable stays, and the old file is kept beside it. Once the
+# boot configuration is regenerated, or the file holds no such line, the marker
 # is written and the cleanup never runs again, so a parameter an administrator
-# sets later stays; a failed attempt is retried on the next upgrade. Image
-# builds (a chroot) are skipped, so systems installed from them still get it.
+# sets later stays; a failed edit or update-grub is retried on the next
+# upgrade. Image builds (a chroot) are skipped, so systems installed from them
+# still get it.
 
 root="${ROOT_DIR:-}"
 marker="$root/var/lib/auto-rules-io/iso-pstate-parameters-removed"
@@ -22,6 +25,8 @@ earlier_markers=(
     "$root/var/lib/comm-improve-compatibility/iso-pstate-parameters-removed"
 )
 grub="$root/etc/default/grub"
+backup="$grub.before-pstate-cleanup"
+iso_parameters=' (intel_pstate|amd_pstate)=(active|passive|guided)\b| cpuidle\.governor=teo\b'
 signature='^GRUB_CMDLINE_LINUX_DEFAULT=.*nosoftlockup audit=0 nomce skew_tick=1 intremap=off'
 
 [ -e "$marker" ] && exit 0
@@ -36,19 +41,26 @@ mark_done() {
     fi
 }
 
-if [ ! -f "$grub" ] || ! grep -Eq "$signature.* (intel_pstate=|amd_pstate=|cpuidle\.governor=teo)" "$grub"; then
+edited=
+if [ -f "$grub" ] && grep -Eq "$signature.*($iso_parameters)" "$grub"; then
+    if ! cp -p "$grub" "$backup" ||
+        ! sed -E -i "/$signature/{s/$iso_parameters//g}" "$grub"; then
+        echo "Could not edit $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
+        exit 0
+    fi
+    edited=1
+elif [ ! -e "$backup" ]; then
+    # Nothing to remove, and no earlier edit waits for its boot configuration.
     mark_done
     exit 0
 fi
 
-if ! cp -p "$grub" "$grub.before-pstate-cleanup" ||
-    ! sed -E -i "/$signature/{s/ (intel_pstate|amd_pstate)=[a-z_]+//g; s/ cpuidle\.governor=teo//g}" "$grub"; then
-    echo "Could not edit $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
+if command -v update-grub >/dev/null && ! update-grub; then
+    echo "update-grub failed; the boot configuration is regenerated on the next upgrade."
     exit 0
 fi
 mark_done
-echo "Removed the CPU pstate and cpuidle parameters of older ISOs from $grub (previous file: $grub.before-pstate-cleanup); the CPU mode is chosen automatically from the next boot."
-if command -v update-grub >/dev/null; then
-    update-grub
+if [ -n "$edited" ]; then
+    echo "Removed the CPU pstate and cpuidle parameters of older ISOs from $grub (previous file: $backup); the CPU mode is chosen automatically from the next boot."
 fi
 exit 0
