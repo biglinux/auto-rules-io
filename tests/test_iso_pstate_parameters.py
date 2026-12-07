@@ -90,6 +90,9 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
         ):
             with self.subTest(cmdline):
                 (self.root / MARKER).unlink(missing_ok=True)
+                (self.root / "etc/default/grub.before-pstate-cleanup").unlink(
+                    missing_ok=True
+                )
                 self.calls.unlink(missing_ok=True)
                 self.write_grub(cmdline)
                 self.run_script()
@@ -117,11 +120,15 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
 
     def test_admin_mode_kept(self):
         """A mode the ISOs never wrote stays on an ISO line."""
-        self.write_grub(BIGLINUX_2023.replace("intel_pstate=active", "intel_pstate=disable"))
+        self.write_grub(
+            BIGLINUX_2023.replace("intel_pstate=active", "intel_pstate=disable")
+        )
         self.run_script()
         self.assertEqual(
             self.cmdline(),
-            BIGLINUX_2023_CLEAN.replace("intremap=off", "intremap=off intel_pstate=disable"),
+            BIGLINUX_2023_CLEAN.replace(
+                "intremap=off", "intremap=off intel_pstate=disable"
+            ),
         )
 
     def test_failed_update_grub_retried(self):
@@ -140,6 +147,36 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
         )
         self.run_script()
         self.assertEqual(self.update_grub_runs(), 2)
+        self.assertTrue((self.root / MARKER).exists())
+
+    def test_admin_options_kept(self):
+        """An option list and a mode at the end of the line are told apart."""
+        self.write_grub(
+            "nosoftlockup audit=0 nomce skew_tick=1 intremap=off intel_pstate=passive,no_hwp quiet amd_pstate=passive"
+        )
+        self.run_script()
+        self.assertEqual(
+            self.cmdline(),
+            "nosoftlockup audit=0 nomce skew_tick=1 intremap=off intel_pstate=passive,no_hwp quiet",
+        )
+
+    def test_retry_keeps_backup(self):
+        """A retry after a failed update-grub regenerates without editing again."""
+        self.write_grub(BIGLINUX_2023)
+        update_grub = self.bin / "update-grub"
+        update_grub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        self.run_script()
+        backup = self.grub.with_name("grub.before-pstate-cleanup")
+        original = backup.read_text(encoding="utf-8")
+
+        self.write_grub(BIGLINUX_2023_CLEAN + " intel_pstate=passive")
+        update_grub.write_text(
+            f'#!/bin/sh\necho run >> "{self.calls}"\n', encoding="utf-8"
+        )
+        self.run_script()
+        self.assertEqual(self.cmdline(), BIGLINUX_2023_CLEAN + " intel_pstate=passive")
+        self.assertEqual(backup.read_text(encoding="utf-8"), original)
+        self.assertEqual(self.update_grub_runs(), 1)
         self.assertTrue((self.root / MARKER).exists())
 
     def test_admin_line_kept(self):

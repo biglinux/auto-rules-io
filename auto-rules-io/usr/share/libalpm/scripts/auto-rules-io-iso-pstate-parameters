@@ -26,7 +26,8 @@ earlier_markers=(
 )
 grub="$root/etc/default/grub"
 backup="$grub.before-pstate-cleanup"
-iso_parameters=' (intel_pstate|amd_pstate)=(active|passive|guided)\b| cpuidle\.governor=teo\b'
+# A whole parameter: intel_pstate=passive,no_hwp is an administrator's, not the ISOs'.
+iso_parameter=' ((intel_pstate|amd_pstate)=(active|passive|guided)|cpuidle\.governor=teo)([[:space:]"'"'"']|$)'
 signature='^GRUB_CMDLINE_LINUX_DEFAULT=.*nosoftlockup audit=0 nomce skew_tick=1 intremap=off'
 
 [ -e "$marker" ] && exit 0
@@ -42,15 +43,23 @@ mark_done() {
 }
 
 edited=
-if [ -f "$grub" ] && grep -Eq "$signature.*($iso_parameters)" "$grub"; then
-    if ! cp -p "$grub" "$backup" ||
-        ! sed -E -i "/$signature/{s/$iso_parameters//g}" "$grub"; then
+if [ -e "$backup" ]; then
+    # An earlier run edited the file and only its update-grub is left.
+    :
+elif [ -f "$grub" ] && grep -Eq "$signature.*$iso_parameter" "$grub"; then
+    if ! cp -p "$grub" "$backup"; then
+        echo "Could not back up $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
+        exit 0
+    fi
+    # Adjacent parameters share the space between them, so one substitution
+    # per pass, repeated until none is left.
+    if ! sed -E -i "/$signature/{:next; s/$iso_parameter/\\4/; t next}" "$grub"; then
+        rm -f "$backup"
         echo "Could not edit $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
         exit 0
     fi
     edited=1
-elif [ ! -e "$backup" ]; then
-    # Nothing to remove, and no earlier edit waits for its boot configuration.
+else
     mark_done
     exit 0
 fi
