@@ -62,15 +62,12 @@ pre_upgrade() {
         rm -f /var/lib/systemd/timers/stamp-big-btrfs-balance.timer
     fi
     if [ ! -e /usr/lib/systemd/system/big-btrfs-reclaim.service ]; then
+        touch /run/auto-rules-io-new-btrfs-units
+        # big-btrfs-balance.service ran big-btrfs-fix-to-timeshift, so an
+        # administrator's disable of it carries over.
         if [ -e /etc/systemd/system/multi-user.target.wants/big-btrfs-balance.service ]; then
             systemctl stop big-btrfs-balance.service
             systemctl disable big-btrfs-balance.service
-        fi
-        touch /run/auto-rules-io-new-btrfs-units
-        # big-btrfs-fix-to-timeshift.service is older: an administrator's
-        # disable of it stays.
-        if [ ! -e /usr/lib/systemd/system/big-btrfs-fix-to-timeshift.service ] ||
-            systemctl is-enabled --quiet big-btrfs-fix-to-timeshift.service; then
             touch /run/auto-rules-io-enable-fix-to-timeshift
         fi
     fi
