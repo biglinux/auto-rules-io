@@ -213,13 +213,25 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
         self.assertTrue((self.root / MARKER).exists())
 
     def test_stopped_before_edit(self):
-        """A backup equal to the file means the edit never ran: it runs now."""
+        """A backup alone does not count as an edit: the edit runs."""
         self.write_grub(BIGLINUX_2023)
         backup = self.grub.with_name("grub.before-pstate-cleanup")
         shutil.copy2(self.grub, backup)
         self.run_script()
         self.assertEqual(self.cmdline(), BIGLINUX_2023_CLEAN)
         self.assertIn(BIGLINUX_2023, backup.read_text(encoding="utf-8"))
+        self.assertEqual(self.update_grub_runs(), 1)
+        self.assertTrue((self.root / MARKER).exists())
+
+    def test_stopped_then_admin_edit(self):
+        """A file changed after a run stopped before its edit is still edited."""
+        self.write_grub(BIGLINUX_2023)
+        backup = self.grub.with_name("grub.before-pstate-cleanup")
+        shutil.copy2(self.grub, backup)
+        self.write_grub(BIGLINUX_2023 + " splash")
+        self.run_script()
+        self.assertEqual(self.cmdline(), BIGLINUX_2023_CLEAN + " splash")
+        self.assertIn(BIGLINUX_2023 + '"', backup.read_text(encoding="utf-8"))
         self.assertEqual(self.update_grub_runs(), 1)
         self.assertTrue((self.root / MARKER).exists())
 
@@ -259,6 +271,16 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
         self.run_script()
         self.assertEqual(self.cmdline(), BIGLINUX_2023)
         self.assertEqual(self.update_grub_runs(), 0)
+
+    def test_stopped_after_edit(self):
+        """An edit whose record was not written still gets its update-grub."""
+        self.grub.with_name("grub.before-pstate-cleanup").write_text(
+            f'GRUB_CMDLINE_LINUX_DEFAULT="{BIGLINUX_2023}"\n', encoding="utf-8"
+        )
+        self.write_grub(BIGLINUX_2023_CLEAN)
+        self.run_script()
+        self.assertEqual(self.update_grub_runs(), 1)
+        self.assertTrue((self.root / MARKER).exists())
 
     def test_leftover_backup_without_grub(self):
         """A backup left from an earlier run does not hold the cleanup open."""

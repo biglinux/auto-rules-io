@@ -19,6 +19,7 @@
 
 root="${ROOT_DIR:-}"
 marker="$root/var/lib/auto-rules-io/iso-pstate-parameters-removed"
+edit_done="$root/var/lib/auto-rules-io/iso-pstate-parameters-edited"
 # Where the compatibility packages kept the same marker in their testing builds.
 earlier_markers=(
     "$root/var/lib/biglinux-improve-compatibility/iso-pstate-parameters-removed"
@@ -38,18 +39,20 @@ done
 systemd-detect-virt --quiet --chroot && exit 0
 
 mark_done() {
-    if ! { mkdir -p "${marker%/*}" && : >"$marker"; }; then
+    if mkdir -p "${marker%/*}" && : >"$marker"; then
+        rm -f "$edit_done"
+    else
         echo "Could not write $marker; the check runs again on the next upgrade."
     fi
 }
 
 edited=
-if [ -f "$grub" ] && [ -e "$backup" ] && [ "$(<"$grub")" != "$(<"$backup")" ]; then
-    # A backup that differs from the file is taken as proof of an earlier
-    # edit, so only its update-grub is left.
+if [ -e "$edit_done" ]; then
+    # Only the update-grub of an earlier edit is left, so a parameter the
+    # administrator added since stays.
     :
 elif [ -f "$grub" ] && grep -E "$signature" "$grub" | grep -Eq "([[:space:]]|=[\"'])$iso_value$value_end"; then
-    # A backup equal to the file is from a run stopped before its edit.
+    # A backup already there is from a run stopped before its edit.
     if [ ! -e "$backup" ] && ! { cp -p "$grub" "$backup.partial" && mv "$backup.partial" "$backup"; }; then
         rm -f "$backup.partial"
         echo "Could not back up $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
@@ -62,11 +65,16 @@ elif [ -f "$grub" ] && grep -E "$signature" "$grub" | grep -Eq "([[:space:]]|=[\
         echo "Could not edit $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
         exit 0
     fi
+    if ! { mkdir -p "${edit_done%/*}" && : >"$edit_done"; }; then
+        echo "Could not write $edit_done; a retry checks $grub again."
+    fi
     edited=1
-else
+elif [ ! -f "$grub" ] || [ ! -e "$backup" ]; then
     mark_done
     exit 0
 fi
+# A backup with nothing left to remove may be from a run stopped before it
+# recorded its edit, so that edit's update-grub runs.
 
 if ! command -v update-grub >/dev/null; then
     echo "update-grub is not installed; the next upgrade tries again."
