@@ -51,7 +51,7 @@ sudo pacman -S auto-rules-io
 
 pacman reloads systemd on install, so the drop-ins are picked up right away; the ldconfig and snapd ones only matter at the next boot and login anyway. Its hooks also apply the sysctl files and the scheduler rules at once. Every file lives under `/usr/lib`: to change one, put a file of the same name in the matching directory under `/etc`, which replaces it.
 
-The install script enables `big-btrfs-reclaim.service`, `big-btrfs-fix-to-timeshift.service` and `auto-rules-io-pstate.service` (on an upgrade, only on the one that brings them; an upgrade also disables the balance units older versions shipped). It does not touch `/etc/fstab`.
+The install script enables `big-btrfs-reclaim.service`, `big-btrfs-fix-to-timeshift.service` and `auto-rules-io-pstate.service` (on an upgrade, only on the one that brings them; an upgrade also disables the balance units older versions shipped). Where an administrator had disabled the pstate unit of biglinux-improve-compatibility or comm-improve-compatibility, `auto-rules-io-pstate.service` stays disabled too. It does not touch `/etc/fstab`.
 
 ## CPU scheduler
 
