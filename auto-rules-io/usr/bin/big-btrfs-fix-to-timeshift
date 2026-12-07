@@ -5,12 +5,13 @@
 # one whose default is already right is left alone, so boot writes nothing.
 # Only a boot that names its root subvolume (rootflags=subvol=) is safe to
 # change: one that boots the default subvolume would find the top level next.
-# The kernel uses the last rootflags= on the command line.
+# The kernel uses the last rootflags= before "--", which ends its parameters.
 
 [[ $(findmnt -n -o FSTYPE /) == btrfs ]] || exit 0
-read -ra cmdline </proc/cmdline
+read -ra cmdline <"${AUTO_RULES_IO_PROC_CMDLINE:-/proc/cmdline}"
 rootflags=
 for argument in "${cmdline[@]}"; do
+    [[ $argument == -- ]] && break
     [[ $argument == rootflags=* ]] && rootflags=${argument#rootflags=}
 done
 [[ ,$rootflags == *,subvol=* ]] || exit 0
