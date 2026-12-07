@@ -1,6 +1,7 @@
 """The pstate parameters older ISOs wrote are removed once, from their lines only."""
 
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -32,10 +33,10 @@ COMMUNITY_2025_CLEAN = "loglevel=4 rw nosoftlockup audit=0 nomce skew_tick=1 int
 class RemoveIsoPstateParametersTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        base = Path(self.tmp.name)
-        self.root = base / "root"
-        self.bin = base / "bin"
-        self.calls = base / "update-grub-calls"
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "root"
+        self.bin = self.base / "bin"
+        self.calls = self.base / "update-grub-calls"
         (self.root / "etc/default").mkdir(parents=True)
         self.bin.mkdir()
         update_grub = self.bin / "update-grub"
@@ -66,14 +67,18 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
                 return line.split("=", 1)[1].strip('"')
         return None
 
-    def run_script(self):
+    def run_script(self, path=None):
         env = {
             **os.environ,
             "ROOT_DIR": str(self.root),
-            "PATH": f"{self.bin}:{os.environ['PATH']}",
+            "PATH": path or f"{self.bin}:{os.environ['PATH']}",
         }
         subprocess.run(
-            ["bash", str(SCRIPT)], env=env, check=True, capture_output=True, timeout=10
+            [shutil.which("bash"), str(SCRIPT)],
+            env=env,
+            check=True,
+            capture_output=True,
+            timeout=10,
         )
 
     def update_grub_runs(self):
@@ -179,6 +184,45 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
         self.assertEqual(self.update_grub_runs(), 1)
         self.assertTrue((self.root / MARKER).exists())
 
+    def test_parameter_positions(self):
+        """The ISO parameters are found anywhere on the ISO line."""
+        self.write_grub(
+            "intel_pstate=active quiet amd_pstate=passive nosoftlockup audit=0 nomce "
+            "skew_tick=1 intremap=off\tcpuidle.governor=teo"
+        )
+        self.run_script()
+        self.assertEqual(
+            self.cmdline(), "quiet nosoftlockup audit=0 nomce skew_tick=1 intremap=off"
+        )
+
+    def test_missing_update_grub_retried(self):
+        """Without update-grub the marker stays unwritten until it can run."""
+        self.write_grub(BIGLINUX_2023)
+        tools = self.base / "tools"
+        tools.mkdir()
+        for tool in ("cp", "grep", "mkdir", "mv", "rm", "sed"):
+            (tools / tool).symlink_to(shutil.which(tool))
+        (self.bin / "update-grub").rename(tools / "update-grub-later")
+        self.run_script(path=f"{self.bin}:{tools}")
+        self.assertEqual(self.cmdline(), BIGLINUX_2023_CLEAN)
+        self.assertFalse((self.root / MARKER).exists())
+
+        (tools / "update-grub-later").rename(self.bin / "update-grub")
+        self.run_script()
+        self.assertEqual(self.update_grub_runs(), 1)
+        self.assertTrue((self.root / MARKER).exists())
+
+    def test_stopped_before_edit(self):
+        """A backup equal to the file means the edit never ran: it runs now."""
+        self.write_grub(BIGLINUX_2023)
+        backup = self.grub.with_name("grub.before-pstate-cleanup")
+        shutil.copy2(self.grub, backup)
+        self.run_script()
+        self.assertEqual(self.cmdline(), BIGLINUX_2023_CLEAN)
+        self.assertIn(BIGLINUX_2023, backup.read_text(encoding="utf-8"))
+        self.assertEqual(self.update_grub_runs(), 1)
+        self.assertTrue((self.root / MARKER).exists())
+
     def test_admin_line_kept(self):
         self.grub.write_text(
             f'GRUB_CMDLINE_LINUX_DEFAULT="{BIGLINUX_2023}"\n'
@@ -214,6 +258,15 @@ class RemoveIsoPstateParametersTest(unittest.TestCase):
         self.write_grub(BIGLINUX_2023)
         self.run_script()
         self.assertEqual(self.cmdline(), BIGLINUX_2023)
+        self.assertEqual(self.update_grub_runs(), 0)
+
+    def test_leftover_backup_without_grub(self):
+        """A backup left from an earlier run does not hold the cleanup open."""
+        self.grub.with_name("grub.before-pstate-cleanup").write_text(
+            "old\n", encoding="utf-8"
+        )
+        self.run_script()
+        self.assertTrue((self.root / MARKER).exists())
         self.assertEqual(self.update_grub_runs(), 0)
 
     def test_missing_grub_file_ignored(self):

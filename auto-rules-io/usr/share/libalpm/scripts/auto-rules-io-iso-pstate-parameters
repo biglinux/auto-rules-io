@@ -13,9 +13,9 @@
 # as intel_pstate=disable stays, and the old file is kept beside it. Once the
 # boot configuration is regenerated, or the file holds no such line, the marker
 # is written and the cleanup never runs again, so a parameter an administrator
-# sets later stays; a failed edit or update-grub is retried on the next
-# upgrade. Image builds (a chroot) are skipped, so systems installed from them
-# still get it.
+# sets later stays; after a failed edit, a failed update-grub or a missing one,
+# the next upgrade tries again. Image builds (a chroot) are skipped, so systems
+# installed from them still get it.
 
 root="${ROOT_DIR:-}"
 marker="$root/var/lib/auto-rules-io/iso-pstate-parameters-removed"
@@ -26,8 +26,9 @@ earlier_markers=(
 )
 grub="$root/etc/default/grub"
 backup="$grub.before-pstate-cleanup"
-# A whole parameter: intel_pstate=passive,no_hwp is an administrator's, not the ISOs'.
-iso_parameter=' ((intel_pstate|amd_pstate)=(active|passive|guided)|cpuidle\.governor=teo)([[:space:]"'"'"']|$)'
+iso_value='((intel_pstate|amd_pstate)=(active|passive|guided)|cpuidle\.governor=teo)'
+# Only a whole parameter: intel_pstate=passive,no_hwp is an administrator's, not the ISOs'.
+value_end="([[:space:]\"']|\$)"
 signature='^GRUB_CMDLINE_LINUX_DEFAULT=.*nosoftlockup audit=0 nomce skew_tick=1 intremap=off'
 
 [ -e "$marker" ] && exit 0
@@ -43,18 +44,21 @@ mark_done() {
 }
 
 edited=
-if [ -e "$backup" ]; then
-    # An earlier run edited the file and only its update-grub is left.
+if [ -f "$grub" ] && [ -e "$backup" ] && [ "$(<"$grub")" != "$(<"$backup")" ]; then
+    # A backup that differs from the file is taken as proof of an earlier
+    # edit, so only its update-grub is left.
     :
-elif [ -f "$grub" ] && grep -Eq "$signature.*$iso_parameter" "$grub"; then
-    if ! cp -p "$grub" "$backup"; then
+elif [ -f "$grub" ] && grep -E "$signature" "$grub" | grep -Eq "([[:space:]]|=[\"'])$iso_value$value_end"; then
+    # A backup equal to the file is from a run stopped before its edit.
+    if [ ! -e "$backup" ] && ! { cp -p "$grub" "$backup.partial" && mv "$backup.partial" "$backup"; }; then
+        rm -f "$backup.partial"
         echo "Could not back up $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
         exit 0
     fi
     # Adjacent parameters share the space between them, so one substitution
-    # per pass, repeated until none is left.
-    if ! sed -E -i "/$signature/{:next; s/$iso_parameter/\\4/; t next}" "$grub"; then
-        rm -f "$backup"
+    # per pass, repeated until none is left; the second one takes a parameter
+    # right after the opening quote.
+    if ! sed -E -i "/$signature/{:next; s/[[:space:]]$iso_value$value_end/\\4/; t next; s/=([\"'])$iso_value([[:space:]]+|([\"']|\$))/=\\1\\6/; t next}" "$grub"; then
         echo "Could not edit $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
         exit 0
     fi
@@ -64,7 +68,11 @@ else
     exit 0
 fi
 
-if command -v update-grub >/dev/null && ! update-grub; then
+if ! command -v update-grub >/dev/null; then
+    echo "update-grub is not installed; the next upgrade tries again."
+    exit 0
+fi
+if ! update-grub; then
     echo "update-grub failed; the boot configuration is regenerated on the next upgrade."
     exit 0
 fi
