@@ -1,26 +1,98 @@
-post_install() {
-    systemctl enable big-btrfs-balance.service
-    systemctl --global enable deskbalance.service
+# auto-rules-io-pstate picks the CPU pstate mode at every boot. It replaces
+# the units biglinux-improve-compatibility and comm-improve-compatibility
+# shipped before, whose rules differ: those are disabled while their files
+# remain, and where an administrator had disabled them, the new unit is not
+# enabled either. It runs on each install and upgrade too, while enabled, so a
+# changed rule applies without a reboot.
+old_pstate_units="biglinux-auto-pstate.service comm-auto-pstate.service"
+
+# Succeeds when an older pstate unit is installed and none of them is enabled.
+old_pstate_turned_off() {
+    local unit installed=1
+    for unit in $old_pstate_units; do
+        [ -e "/usr/lib/systemd/system/$unit" ] || continue
+        systemctl is-enabled --quiet "$unit" && return 1
+        installed=0
+    done
+    return "$installed"
 }
 
-# deskbalance is enabled on the upgrade that brings it, and only then, so an
-# administrator's disable survives later ones.
+disable_old_pstate_units() {
+    local unit
+    for unit in $old_pstate_units; do
+        if [ -e "/usr/lib/systemd/system/$unit" ]; then
+            systemctl disable "$unit" 2>/dev/null
+        fi
+    done
+}
+
+# The unit file may have changed in this transaction, before pacman's hook
+# reloads systemd.
+start_pstate() {
+    if [ -d /run/systemd/system ] && systemctl is-enabled --quiet auto-rules-io-pstate.service; then
+        systemctl daemon-reload
+        systemctl start auto-rules-io-pstate.service
+    fi
+}
+
+post_install() {
+    systemctl enable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service
+    if ! old_pstate_turned_off; then
+        systemctl enable auto-rules-io-pstate.service
+    fi
+    disable_old_pstate_units
+    start_pstate
+}
+
+# New units are enabled only on the upgrade that brings them, so an
+# administrator's disable survives later ones. pre_upgrade undoes what older
+# versions enabled while their unit files, which hold [Install], still exist; a
+# loaded timer is also stopped, since it outlives its file.
 pre_upgrade() {
-    if [ ! -e /usr/lib/systemd/user/deskbalance.service ]; then
-        touch /run/auto-rules-io-new-deskbalance
+    if [ -e /usr/lib/systemd/user/deskbalance.service ]; then
+        systemctl --global disable deskbalance.service
+        # Left running, deskbalance keeps capping jobs until logout; stopped,
+        # it hands back the jobs it moved and capped.
+        loginctl list-users --no-legend | while read -r _ user _; do
+            systemctl --user --machine="$user@" stop deskbalance.service
+        done
+    fi
+    if [ -e /usr/lib/systemd/system/big-btrfs-balance.timer ]; then
+        systemctl disable --now big-btrfs-balance.timer
+        rm -f /var/lib/systemd/timers/stamp-big-btrfs-balance.timer
+    fi
+    if [ ! -e /usr/lib/systemd/system/big-btrfs-reclaim.service ]; then
+        touch /run/auto-rules-io-new-btrfs-units
+        # big-btrfs-balance.service ran big-btrfs-fix-to-timeshift, so an
+        # administrator's disable of it carries over.
+        if [ -e /etc/systemd/system/multi-user.target.wants/big-btrfs-balance.service ]; then
+            systemctl stop big-btrfs-balance.service
+            systemctl disable big-btrfs-balance.service
+            touch /run/auto-rules-io-enable-fix-to-timeshift
+        fi
+    fi
+    if [ ! -e /usr/lib/systemd/system/auto-rules-io-pstate.service ] && ! old_pstate_turned_off; then
+        touch /run/auto-rules-io-new-pstate-unit
     fi
 }
 
 post_upgrade() {
-    systemctl enable big-btrfs-balance.service
-    if [ -e /run/auto-rules-io-new-deskbalance ]; then
-        rm -f /run/auto-rules-io-new-deskbalance
-        systemctl --global enable deskbalance.service
+    if [ -e /run/auto-rules-io-new-btrfs-units ]; then
+        rm -f /run/auto-rules-io-new-btrfs-units
+        systemctl enable big-btrfs-reclaim.service
     fi
-    sed -Ei 's|,space_cache=v2,autodefrag,compress-force=zstd:2,commit=15(\|,discard=async,ssd)|,compress-force=zstd|g' /etc/fstab 
+    if [ -e /run/auto-rules-io-enable-fix-to-timeshift ]; then
+        rm -f /run/auto-rules-io-enable-fix-to-timeshift
+        systemctl enable big-btrfs-fix-to-timeshift.service
+    fi
+    if [ -e /run/auto-rules-io-new-pstate-unit ]; then
+        rm -f /run/auto-rules-io-new-pstate-unit
+        systemctl enable auto-rules-io-pstate.service
+    fi
+    disable_old_pstate_units
+    start_pstate
 }
 
 pre_remove() {
-    systemctl disable big-btrfs-balance.service
-    systemctl --global disable deskbalance.service
-} 
+    systemctl disable big-btrfs-reclaim.service big-btrfs-fix-to-timeshift.service auto-rules-io-pstate.service
+}

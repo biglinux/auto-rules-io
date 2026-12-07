@@ -1,0 +1,10 @@
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = auto-rules-io
+
+[Action]
+Description = Remove once the CPU pstate parameters older ISOs set
+Exec = /usr/share/libalpm/scripts/auto-rules-io-iso-pstate-parameters
+When = PostTransaction

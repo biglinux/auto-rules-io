@@ -1,0 +1,84 @@
+#!/bin/bash
+
+# Switch Intel CPUs that answer bursts and audio faster under schedutil to
+# the passive pstate mode early in boot, unless the kernel command line picks
+# a mode. Every other CPU gets the active mode, where the power profile's
+# energy preference costs less power in video and at idle.
+
+proc_cmdline="${AUTO_RULES_IO_PROC_CMDLINE:-/proc/cmdline}"
+proc_cpuinfo="${AUTO_RULES_IO_PROC_CPUINFO:-/proc/cpuinfo}"
+sys_cpu="${AUTO_RULES_IO_SYS_CPU:-/sys/devices/system/cpu}"
+
+log() {
+    if command -v logger >/dev/null 2>&1; then
+        logger -t auto-rules-io-pstate "$*" 2>/dev/null || true
+    fi
+}
+
+manual_pstate_is_configured() {
+    [ -r "$proc_cmdline" ] || return 1
+    tr ' ' '\n' < "$proc_cmdline" | grep -Eq '^(amd[-_]pstate|intel[-_]pstate)([.=]|$)'
+}
+
+# Intel parts without HWP, where active mode runs its own older governor, and
+# Ice Lake and Tiger Lake (family 6, models 125, 126, 140, 141), whose cores
+# clock separately so schedutil's per-core requests cost little power.
+intel_prefers_passive() {
+    [ -r "$proc_cpuinfo" ] || return 1
+    awk -F ': *' '
+        /^vendor_id[[:space:]]*:/ { vendor = $2 }
+        /^cpu family[[:space:]]*:/ { family = $2 }
+        /^model[[:space:]]*:/ { model = $2 }
+        /^flags[[:space:]]*:/ { hwp = (" " $2 " " ~ / hwp /); exit }
+        END {
+            if (vendor != "GenuineIntel") exit 1
+            if (!hwp) exit 0
+            exit !(family == 6 && (model == 125 || model == 126 || model == 140 || model == 141))
+        }
+    ' "$proc_cpuinfo"
+}
+
+set_pstate_status() {
+    local driver="$1"
+    local desired_status="$2"
+    local status_file="$sys_cpu/$driver/status"
+    local current_status
+
+    [ -r "$status_file" ] || return 0
+
+    current_status="$(cat "$status_file" 2>/dev/null || true)"
+    [ "$current_status" = "$desired_status" ] && return 0
+
+    if ! [ -w "$status_file" ]; then
+        log "Cannot set $driver to $desired_status: $status_file is not writable"
+        return 0
+    fi
+
+    if printf '%s\n' "$desired_status" > "$status_file" 2>/dev/null; then
+        log "Configured $driver status=$desired_status"
+        # A daemon already running (a package upgrade, not a boot) found the
+        # previous mode's files and probes the new mode on restart; without
+        # --no-block a boot would deadlock, as the daemon starts after us.
+        systemctl --no-block try-restart power-profiles-daemon.service 2>/dev/null || true
+    else
+        log "Failed to configure $driver status=$desired_status"
+    fi
+}
+
+main() {
+    if manual_pstate_is_configured; then
+        log "Keeping pstate mode from kernel command line"
+        return 0
+    fi
+
+    # Writing active too undoes a passive or guided mode set earlier in this
+    # boot, so a changed rule applies on upgrade without a reboot.
+    if intel_prefers_passive; then
+        set_pstate_status intel_pstate passive
+    else
+        set_pstate_status intel_pstate active
+        set_pstate_status amd_pstate active
+    fi
+}
+
+main "$@"

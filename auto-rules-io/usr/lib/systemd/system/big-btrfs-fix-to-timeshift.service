@@ -1,0 +1,35 @@
+[Unit]
+Description=Reset the Btrfs default subvolume for Timeshift
+Documentation=https://github.com/biglinux/auto-rules-io#btrfs-housekeeping
+# Ordered after the target that pulls it in, so boot never waits for it.
+After=multi-user.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/big-btrfs-fix-to-timeshift
+# Listing subvolumes and setting the default one are ioctls on the mounted
+# root that need CAP_SYS_ADMIN and a writable mount, so / stays writable.
+CapabilityBoundingSet=CAP_SYS_ADMIN
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

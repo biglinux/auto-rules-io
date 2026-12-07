@@ -1,0 +1,42 @@
+[Unit]
+Description=Pick the CPU pstate mode for this processor
+Documentation=https://github.com/biglinux/auto-rules-io#cpu-frequency
+DefaultDependencies=no
+# After the compatibility packages' older units, where they remain, so this
+# rule is the last word.
+After=sysinit.target local-fs.target biglinux-auto-pstate.service comm-auto-pstate.service
+# Before the daemon that reads the mode's files, and before the session.
+Before=multi-user.target graphical.target display-manager.service power-profiles-daemon.service
+ConditionPathExists=/sys/devices/system/cpu
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/auto-rules-io-pstate
+# Root owns the sysfs files it writes, so it needs no capability; it asks
+# systemd over its socket to restart power-profiles-daemon after a switch.
+CapabilityBoundingSet=
+ProtectSystem=full
+ProtectKernelTunables=yes
+ReadWritePaths=/sys/devices/system/cpu
+DevicePolicy=closed
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

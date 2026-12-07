@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+
+# Remove, once, the CPU pstate and cpuidle parameters older ISOs wrote into the
+# kernel command line.
+#
+# BigLinux ISOs from 2022 to 2024 and the BigCommunity minimal ISO from 2025 to
+# 2026 put intel_pstate=, amd_pstate= and cpuidle.governor=teo in
+# GRUB_CMDLINE_LINUX_DEFAULT, and the installer copied them to the installed
+# system. auto-rules-io-pstate leaves a mode set there alone, so those systems
+# kept the ISO's mode. Only a line that also holds those ISOs' fixed parameters
+# (nosoftlockup audit=0 nomce skew_tick=1 intremap=off) is changed, only the
+# modes those ISOs wrote (active, passive, guided) are removed, so a value such
+# as intel_pstate=disable stays, and the old file is kept beside it. Once the
+# boot configuration is regenerated, or the file holds no such line, the marker
+# is written and the cleanup never runs again, so a parameter an administrator
+# sets later stays; after a failed edit, a failed update-grub or a missing one,
+# the next upgrade tries again. Image builds (a chroot) are skipped, so systems
+# installed from them still get it.
+
+root="${ROOT_DIR:-}"
+marker="$root/var/lib/auto-rules-io/iso-pstate-parameters-removed"
+edit_done="$root/var/lib/auto-rules-io/iso-pstate-parameters-edited"
+# Where the compatibility packages kept the same marker in their testing builds.
+earlier_markers=(
+    "$root/var/lib/biglinux-improve-compatibility/iso-pstate-parameters-removed"
+    "$root/var/lib/comm-improve-compatibility/iso-pstate-parameters-removed"
+)
+grub="$root/etc/default/grub"
+backup="$grub.before-pstate-cleanup"
+iso_value='((intel_pstate|amd_pstate)=(active|passive|guided)|cpuidle\.governor=teo)'
+# Only a whole parameter: intel_pstate=passive,no_hwp is an administrator's, not the ISOs'.
+value_end="([[:space:]\"']|\$)"
+signature='^GRUB_CMDLINE_LINUX_DEFAULT=.*nosoftlockup audit=0 nomce skew_tick=1 intremap=off'
+
+[ -e "$marker" ] && exit 0
+for earlier in "${earlier_markers[@]}"; do
+    [ -e "$earlier" ] && exit 0
+done
+systemd-detect-virt --quiet --chroot && exit 0
+
+mark_done() {
+    if mkdir -p "${marker%/*}" && : >"$marker"; then
+        rm -f "$edit_done"
+    else
+        echo "Could not write $marker; the check runs again on the next upgrade."
+    fi
+}
+
+edited=
+if [ -e "$edit_done" ]; then
+    # Only the update-grub of an earlier edit is left, so a parameter the
+    # administrator added since stays.
+    :
+elif [ -f "$grub" ] && grep -E "$signature" "$grub" | grep -Eq "([[:space:]]|=[\"'])$iso_value$value_end"; then
+    # A backup already there is from a run stopped before its edit.
+    if [ ! -e "$backup" ] && ! { cp -p "$grub" "$backup.partial" && mv "$backup.partial" "$backup"; }; then
+        rm -f "$backup.partial"
+        echo "Could not back up $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
+        exit 0
+    fi
+    # Adjacent parameters share the space between them, so one substitution
+    # per pass, repeated until none is left; the second one takes a parameter
+    # right after the opening quote.
+    if ! sed -E -i "/$signature/{:next; s/[[:space:]]$iso_value$value_end/\\4/; t next; s/=([\"'])$iso_value([[:space:]]+|([\"']|\$))/=\\1\\6/; t next}" "$grub"; then
+        echo "Could not edit $grub; the CPU pstate parameters of older ISOs stay until the next upgrade."
+        exit 0
+    fi
+    if ! { mkdir -p "${edit_done%/*}" && : >"$edit_done"; }; then
+        echo "Could not write $edit_done; a retry checks $grub again."
+    fi
+    edited=1
+elif [ ! -f "$grub" ] || [ ! -e "$backup" ]; then
+    mark_done
+    exit 0
+fi
+# A backup with nothing left to remove may be from a run stopped before it
+# recorded its edit, so that edit's update-grub runs.
+
+if ! command -v update-grub >/dev/null; then
+    echo "update-grub is not installed; the next upgrade tries again."
+    exit 0
+fi
+if ! update-grub; then
+    echo "update-grub failed; the boot configuration is regenerated on the next upgrade."
+    exit 0
+fi
+mark_done
+if [ -n "$edited" ]; then
+    echo "Removed the CPU pstate and cpuidle parameters of older ISOs from $grub (previous file: $backup); the CPU mode is chosen automatically from the next boot."
+fi
+exit 0

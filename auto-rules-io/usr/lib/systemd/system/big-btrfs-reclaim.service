@@ -1,0 +1,40 @@
+[Unit]
+Description=Turn on the kernel's reclaim of Btrfs data block groups
+Documentation=https://github.com/biglinux/auto-rules-io#btrfs-housekeeping
+# Ordered after the target that pulls it in, so boot never waits for it.
+After=multi-user.target
+# Without the Btrfs module there is nothing to turn on, and ReadWritePaths=
+# below would fail on the missing directory.
+ConditionPathIsDirectory=/sys/fs/btrfs
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/big-btrfs-reclaim
+# Root owns the sysfs files it writes, so it needs no capability. findmnt
+# finds a UUID through the /dev name of the mount's source (/dev/mapper for
+# LUKS), so /dev stays visible and only opening devices is denied.
+CapabilityBoundingSet=
+ProtectSystem=full
+ProtectKernelTunables=yes
+ReadWritePaths=/sys/fs/btrfs
+DevicePolicy=closed
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target
