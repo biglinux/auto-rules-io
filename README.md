@@ -36,6 +36,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 | `usr/lib/systemd/user/app-snap\x2duserd\x2dautostart@autostart.service.d/50-snapd.conf` | Runs snapd's login helper only where snapd is enabled |
 | `usr/lib/systemd/system/machine.slice.d/50-cpu-weight.conf` | Gives VMs and containers a fifth of the session's CPU share when both are busy |
 | `usr/lib/tmpfiles.d/auto-rules-io-thp.conf` | Transparent huge pages compact in the background, not in the program that asks |
+| `usr/lib/sysctl.d/10-auto-rules-io-kernel-info.conf` | Keeps `dmesg` readable without root; shows the addresses in `/proc/kallsyms` only to root |
 | `usr/lib/sysctl.d/90-auto-rules-io-memory.conf` | Cache, watermark, writeback and compaction settings tuned for zram |
 | `usr/lib/sysctl.d/99-auto-rules-io-games.conf` | Raises `vm.max_map_count` for games |
 | `usr/lib/modprobe.d/disable_snd_itco.conf` | Blacklists the Intel chipset watchdog and the PC speaker |
@@ -166,6 +167,7 @@ journalctl -b -u big-btrfs-reclaim -u big-btrfs-fix-to-timeshift
 ## Odds and ends
 
 - `99-auto-rules-io-games.conf` sets `vm.max_map_count` to 2147483642, the value SteamOS uses for games. The `99-` prefix puts it after Manjaro's `10-manjaro.conf`, which sets it too: sysctl files apply in name order, and the later name wins.
+- `10-auto-rules-io-kernel-info.conf` lets a user without root read the kernel log (`kernel.dmesg_restrict = 0`), which the kernel's build would hide, so support can ask anyone for `dmesg`. It shows the addresses in `/proc/kallsyms` and other `%pK` output only to `CAP_SYSLOG` (`kernel.kptr_restrict = 1`), also when `kernel.perf_event_paranoid` is lowered to 1 or below for profiling, which alone would show every user the symbol table KASLR hides; `perf` run without root then resolves no kernel symbols, though its samples still carry raw kernel addresses: only `kernel.perf_event_paranoid` 2 or higher (the default is 2) keeps unprivileged profiling out of the kernel. A readable log can carry addresses as well: one printed with `%px`, or with `%pK` by a privileged task, reaches every user through `dmesg`. A file in `/etc/sysctl.d` with a later name, such as `99-local.conf`, sets them otherwise.
 - `disable_snd_itco.conf` blacklists `iTCO_wdt`, the Intel chipset watchdog, which nothing on the desktop arms, and `pcspkr`, the PC speaker, so nothing beeps at you from the motherboard. It applies from the next boot.
 
 ## Checks
