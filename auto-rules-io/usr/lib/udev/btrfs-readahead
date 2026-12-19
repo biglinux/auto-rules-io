@@ -1,0 +1,21 @@
+#!/bin/bash
+#
+# Prints the readahead for the Btrfs filesystem that owns the bdi in $1: 512 KB,
+# or 128 KB with a device on a rotational disk. Btrfs links its bdi when the
+# mount is done, after setting its own value, so this waits up to 30 seconds,
+# or until the bdi goes away with the mount.
+for ((i = 0; i < 30; i++)); do
+    [[ -e /sys/class/bdi/$1 ]] || exit 1
+    for fs in /sys/fs/btrfs/*/; do
+        [[ ${fs}bdi -ef /sys/class/bdi/$1 ]] || continue
+        ra=512
+        for dev in "$fs"devices/*; do
+            [[ -e $dev/partition ]] && dev+=/..
+            [[ $(<"$dev/queue/rotational") == 1 ]] && ra=128
+        done
+        echo "$ra"
+        exit 0
+    done
+    sleep 1
+done
+exit 1
