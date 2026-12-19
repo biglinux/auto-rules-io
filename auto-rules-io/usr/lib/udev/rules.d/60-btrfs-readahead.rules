@@ -1,0 +1,3 @@
+# Btrfs reads ahead at least 4096 KB per file, so a file copy holds the disk in
+# 4096 KB runs while a starting program waits for its pages.
+ACTION=="add|change", SUBSYSTEM=="bdi", KERNEL=="btrfs-*", PROGRAM=="/usr/lib/udev/btrfs-readahead %k", ATTR{read_ahead_kb}="%c"

@@ -4,7 +4,7 @@
 
 Your laptop has one disk, and everybody wants it at the same time: the indexer, the package manager, the backup, the browser you just clicked on. Guess which one you are waiting for. This package makes sure it is the browser that gets through, picks a sane I/O scheduler for each disk, and stops the boot from redoing work pacman already did.
 
-No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files and four short shell scripts.
+No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files and five short shell scripts.
 
 ## Contents
 
@@ -14,6 +14,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 - [CPU frequency](#cpu-frequency)
 - [I/O scheduler](#io-scheduler)
 - [Disk latency target for the session](#disk-latency-target-for-the-session)
+- [Btrfs readahead](#btrfs-readahead)
 - [Faster boot and login](#faster-boot-and-login)
 - [Virtual machines and containers](#virtual-machines-and-containers)
 - [Memory and swap](#memory-and-swap)
@@ -29,6 +30,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 | `usr/bin/auto-rules-io-pstate`, `usr/lib/systemd/system/auto-rules-io-pstate.service` | Picks the CPU pstate mode, passive or active, for the processor at boot |
 | `usr/share/libalpm/scripts/auto-rules-io-iso-pstate-parameters` and its hook | Once, removes the pstate parameters older ISOs wrote into the kernel command line |
 | `usr/lib/udev/rules.d/60-ioschedulers.rules` | Picks the I/O scheduler per disk type; sets APM level 127 on internal rotational disks |
+| `usr/lib/udev/rules.d/60-btrfs-readahead.rules`, `usr/lib/udev/btrfs-readahead` | Btrfs readahead per disk type: 128 KB on rotational disks, 512 KB on the others |
 | `usr/lib/systemd/system/user.slice.d/50-io-latency.conf` | 20 ms disk latency target for every login session |
 | `usr/lib/systemd/system/user@.service.d/50-io-latency.conf` | Hands the `io` controller to the user manager |
 | `usr/lib/systemd/user/{app,session}.slice.d/50-io-latency.conf` | The same target inside the session |
@@ -119,6 +121,37 @@ sudo ln -s /dev/null /etc/systemd/user/session.slice.d/50-io-latency.conf
 ```
 
 The reboot is not optional: systemd drops the setting but leaves the kernel's target in place. Clearing it by hand (`target=0` in `io.latency`) while it throttles leaves the throttled groups delayed until reboot anyway, because the kernel only clears the delay on the group that had the target.
+
+## Btrfs readahead
+
+Btrfs reads ahead at least 4096 KB per file, whatever the disk. A file copy then keeps the disk busy in 4096 KB runs while a program that is starting waits for its own pages, and the session's latency target cannot help, since the copy runs in the session too. `60-btrfs-readahead.rules` sets 128 KB, the kernel's default for a disk, on each Btrfs filesystem with a device on a rotational disk, and 512 KB on the others; a LUKS or LVM volume counts as the disks under it. Btrfs sets its own value while mounting, after the kernel announces the filesystem, so the rule's helper, `btrfs-readahead`, waits up to 30 seconds for the mount to finish; a mount that fails or takes longer keeps the Btrfs value. The disk type is the kernel's `rotational` flag, read at mount and again whenever udev rules are reloaded, so a Btrfs on a USB stick, which reports rotational, gets 128 KB. The disk's own `read_ahead_kb` does not reach Btrfs files and is left alone.
+
+Cold starts next to a sequential read of a large file on the same disk, medians in seconds. Each run alternated its values, and 128 KB ran in each HDD run as the reference.
+
+HDD (i3-2375M, 5400 rpm, BFQ), 2 to 6 starts per value:
+
+| Run | Readahead | KWrite | LibreOffice | The copy meanwhile |
+|---|---|---|---|---|
+| 1 | 4096 KB | 64.2 | 63.1 | 68 MB/s |
+| 1 | 128 KB | 25.5 | 27.9 | 31 MB/s |
+| 2 | 512 KB | 32.9 | 32.6 | 46 MB/s |
+| 2 | 256 KB | 27.9 | 28.4 | 39 MB/s |
+| 2 | 128 KB | 22.0 | 26.4 | 32 MB/s |
+| 3 | 128 KB | 25.9 | 27.7 | 35 MB/s |
+| 3 | 64 KB | 21.8 | 23.8 | 26 MB/s |
+
+Each step down shortens the start and slows the copy while the program starts: from 128 to 64 KB the start gains about 15% and the copy loses a quarter of its pace. A copy alone read as fast at every value measured (64, 128, 1024 and 4096 KB: 61 to 105 MB/s, within the spread between runs), and starts with nothing else running, or next to a writer, did not change measurably.
+
+NVMe (Ryzen 7 5700U, Kyber), 10 starts per value:
+
+| Readahead | KWrite next to the copy | LibreOffice next to the copy | LibreOffice alone | A copy alone |
+|---|---|---|---|---|
+| 4096 KB | 1.28 | 1.48 | 0.66 | 1638 MB/s |
+| 512 KB | 0.58 | 0.85 | 0.66 | 1831 MB/s |
+| 256 KB | 0.57 | 0.86 | 0.70 | 1847 MB/s |
+| 128 KB | 0.47 | 0.91 | 0.78 | 1527 MB/s |
+
+The first two rows come from one run, with 2048 and 1024 KB falling between them; the other two from a second run, in which 512 KB repeated its numbers. Below 512 KB LibreOffice starting alone slows down. SATA SSDs and eMMC get 512 KB as well, though only an NVMe was measured.
 
 ## Faster boot and login
 
