@@ -73,11 +73,13 @@ BigLinux ISOs from 2022 to 2024 and the BigCommunity minimal ISO from 2025 to 20
 | Disk | Scheduler |
 |---|---|
 | Rotational `sd*` (HDD, USB HDD included) | BFQ |
-| Non-rotational `sd*` (SATA or USB SSD) | Kyber |
+| Non-rotational `sd*` (SATA or USB SSD) | ADIOS, or Kyber on a kernel without it |
 | `mmcblk*` (eMMC, SD card) | BFQ |
-| `nvme*` | Kyber |
+| `nvme*` | ADIOS, or Kyber on a kernel without it |
 
-Anything else (`vd*`, a 27th `sd` disk, an eMMC's boot areas) keeps the kernel's default, and so does a disk whose queue does not offer that scheduler. Internal rotational disks also get `hdparm -B 127`, the highest APM level that still lets the disk spin down, provided `hdparm` is installed and the disk supports APM; USB disks are left alone, since USB sticks also report rotational and a USB bridge may not pass the command on.
+linux-big builds ADIOS in; other kernels, Manjaro's included, get Kyber.
+
+Anything else (`vd*`, a 27th `sd` disk, an eMMC's boot areas) keeps the kernel's default, and so does a disk whose queue offers none of the schedulers named for it. Internal rotational disks also get `hdparm -B 127`, the highest APM level that still lets the disk spin down, provided `hdparm` is installed and the disk supports APM; USB disks are left alone, since USB sticks also report rotational and a USB bridge may not pass the command on.
 
 ## Disk latency target for the session
 
@@ -88,7 +90,7 @@ The sessions get a 20 ms disk latency target on the disks holding `/` and `/home
 - `system.slice` and `machine.slice`: system services, containers and VMs, including work done on your behalf such as package updates and Docker builds;
 - the user's `background.slice`: indexers and other polite-in-theory background jobs.
 
-When the session does no I/O, nothing is throttled and everyone runs at full speed. It works under any scheduler, which is the point: ionice classes only act inside one cgroup under BFQ and not at all under Kyber, and `IOWeight` shares throughput under BFQ but promises nothing about latency.
+When the session does no I/O, nothing is throttled and everyone runs at full speed. It works under any scheduler, which is the point: ionice classes only act inside one cgroup under BFQ and not at all under ADIOS or Kyber, and `IOWeight` shares throughput under BFQ but promises nothing about latency.
 
 20 ms comes from measurement: on an HDD it halves a program start against a writer in `system.slice`, as 2 ms does within the spread between starts. A looser target is missed less often, so it throttles the other groups less often.
 

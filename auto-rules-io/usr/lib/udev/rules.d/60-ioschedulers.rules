@@ -5,11 +5,15 @@ ACTION!="add|change", GOTO="ioschedulers_end"
 SUBSYSTEM!="block", GOTO="ioschedulers_end"
 ENV{DEVTYPE}!="disk", GOTO="ioschedulers_end"
 
+# Solid-state disks get ADIOS, which linux-big builds in, else Kyber. The
+# Kyber rules skip a queue that offers ADIOS, so each pair holds in any order.
 # NVMe
-KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}=="*kyber*", ATTR{queue/scheduler}="kyber"
+KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}=="*adios*", ATTR{queue/scheduler}="adios"
+KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}!="*adios*", ATTR{queue/scheduler}=="*kyber*", ATTR{queue/scheduler}="kyber"
 
 # SATA or USB SSD
-KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}=="*kyber*", ATTR{queue/scheduler}="kyber"
+KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}=="*adios*", ATTR{queue/scheduler}="adios"
+KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}!="*adios*", ATTR{queue/scheduler}=="*kyber*", ATTR{queue/scheduler}="kyber"
 
 # eMMC, SD card
 KERNEL=="mmcblk[0-9]|mmcblk[0-9][0-9]", ATTR{queue/scheduler}=="*bfq*", ATTR{queue/scheduler}="bfq"
