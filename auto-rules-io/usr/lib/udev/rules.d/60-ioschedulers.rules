@@ -15,6 +15,13 @@ KERNEL=="nvme[0-9]*n[0-9]*", ATTR{queue/scheduler}!="*adios*", ATTR{queue/schedu
 KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}=="*adios*", ATTR{queue/scheduler}="adios"
 KERNEL=="sd[a-z]", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}!="*adios*", ATTR{queue/scheduler}=="*kyber*", ATTR{queue/scheduler}="kyber"
 
+# ADIOS 4 bounds the work inside the drive by time, and one 4 MiB write, the
+# kernel's limit on SATA, is four times its window. Its 64 requests also run
+# out beside heavy I/O, where a program then waits before ADIOS can see it.
+# Some disks accept only short requests, and those keep their own limit.
+KERNEL=="sd[a-z]", KERNELS=="ata[0-9]*", ATTR{queue/rotational}=="0", ATTR{queue/iosched/adios_version}=="4.*", ATTR{queue/nr_requests}="256"
+KERNEL=="sd[a-z]", KERNELS=="ata[0-9]*", ATTR{queue/rotational}=="0", ATTR{queue/iosched/adios_version}=="4.*", ATTR{queue/max_sectors_kb}=="[1-9][0-9][0-9][0-9]*", ATTR{queue/max_sectors_kb}="512"
+
 # eMMC, SD card
 KERNEL=="mmcblk[0-9]|mmcblk[0-9][0-9]", ATTR{queue/scheduler}=="*bfq*", ATTR{queue/scheduler}="bfq"
 

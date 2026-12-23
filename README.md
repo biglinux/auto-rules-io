@@ -29,7 +29,7 @@ No GUI, no "AI-powered optimizer". Udev rules, systemd drop-ins, sysctl files an
 |---|---|
 | `usr/bin/auto-rules-io-pstate`, `usr/lib/systemd/system/auto-rules-io-pstate.service` | Picks the CPU pstate mode, passive or active, for the processor at boot |
 | `usr/share/libalpm/scripts/auto-rules-io-iso-pstate-parameters` and its hook | Once, removes the pstate parameters older ISOs wrote into the kernel command line |
-| `usr/lib/udev/rules.d/60-ioschedulers.rules` | Picks the I/O scheduler per disk type; sets APM level 127 on internal rotational disks |
+| `usr/lib/udev/rules.d/60-ioschedulers.rules` | Picks the I/O scheduler per disk type; shortens requests and lengthens the queue on SATA SSDs with ADIOS 4; sets APM level 127 on internal rotational disks |
 | `usr/lib/udev/rules.d/60-btrfs-readahead.rules`, `usr/lib/udev/btrfs-readahead` | Btrfs readahead per disk type: 128 KB on rotational disks, 512 KB on the others |
 | `usr/lib/systemd/system/user.slice.d/50-io-latency.conf` | 20 ms disk latency target for every login session |
 | `usr/lib/systemd/system/user@.service.d/50-io-latency.conf` | Hands the `io` controller to the user manager |
@@ -78,6 +78,8 @@ BigLinux ISOs from 2022 to 2024 and the BigCommunity minimal ISO from 2025 to 20
 | `nvme*` | ADIOS, or Kyber on a kernel without it |
 
 linux-big builds ADIOS in; other kernels, Manjaro's included, get Kyber.
+
+With ADIOS 4 (linux-big 7.3 and later; `/sys/block/sdX/queue/iosched/adios_version` shows it), a SATA SSD also gets a queue of 256 requests (`nr_requests`), so programs do not wait for a free one. A disk that takes requests of 1000 KiB or more has them cut to 512 KiB (`max_sectors_kb`), so one large write does not hold up the small reads behind it.
 
 Anything else (`vd*`, a 27th `sd` disk, an eMMC's boot areas) keeps the kernel's default, and so does a disk whose queue offers none of the schedulers named for it. Internal rotational disks also get `hdparm -B 127`, the highest APM level that still lets the disk spin down, provided `hdparm` is installed and the disk supports APM; USB disks are left alone, since USB sticks also report rotational and a USB bridge may not pass the command on.
 
