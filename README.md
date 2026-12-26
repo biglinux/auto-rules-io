@@ -79,7 +79,7 @@ BigLinux ISOs from 2022 to 2024 and the BigCommunity minimal ISO from 2025 to 20
 
 linux-big builds ADIOS in; other kernels, Manjaro's included, get Kyber.
 
-With ADIOS 4 (linux-big 7.3 and later; `/sys/block/sdX/queue/iosched/adios_version` shows it), a SATA SSD also gets a queue of 256 requests (`nr_requests`), so programs do not wait for a free one. A disk that takes requests of 1000 KiB or more has them cut to 512 KiB (`max_sectors_kb`), so one large write does not hold up the small reads behind it.
+With ADIOS 4 (linux-big 7.3 and later; `/sys/block/sdX/queue/iosched/adios_version` shows it), a SATA SSD also gets a queue of 256 requests (`nr_requests`), so programs wait less often for a free one. A disk that takes requests of 1000 KiB or more has them cut to 512 KiB (`max_sectors_kb`), so one large write does not hold up the small reads behind it.
 
 Anything else (`vd*`, a 27th `sd` disk, an eMMC's boot areas) keeps the kernel's default, and so does a disk whose queue offers none of the schedulers named for it. Internal rotational disks also get `hdparm -B 127`, the highest APM level that still lets the disk spin down, provided `hdparm` is installed and the disk supports APM; USB disks are left alone, since USB sticks also report rotational and a USB bridge may not pass the command on.
 
